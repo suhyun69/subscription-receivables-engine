@@ -1,0 +1,3 @@
+# TLC 실행 파일. spec/tlc.sh가 버전과 해시를 확인해 받는다.
+spec/.tools/
+.DS_Store

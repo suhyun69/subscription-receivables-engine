@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 현재 상태
 
-구독 청구 및 채권 관리 서비스. 아직 문서만 있고 애플리케이션 코드, 빌드 설정, 명세(`spec/`)는 없다. 빌드·테스트·TLC 명령은 해당 파일이 생기면 아래 "명령"에 추가한다.
+구독 청구 및 채권 관리 서비스. 문서와 TLA+ 명세(`spec/`)만 있고 애플리케이션 코드와 빌드 설정은 없다. 빌드·테스트 명령은 해당 파일이 생기면 아래 "명령"에 추가한다.
 
 ## 명령
 
@@ -14,6 +14,11 @@ node tools/prd-tdd-map/build.js
 
 # 버전을 직접 지정한다
 node tools/prd-tdd-map/build.js <prd.md> <tdd.md>
+
+# 모든 TLA+ 모델을 기대 결과와 비교한다 (약 30초). 요구사항 하나, 모델 하나만 돌릴 수도 있다
+spec/tlc.sh
+spec/tlc.sh R07
+spec/tlc.sh -v R07_bad_noreserve   # 반례까지 출력
 ```
 
 ## 문서
@@ -53,6 +58,7 @@ node tools/prd-tdd-map/build.js <prd.md> <tdd.md>
 
 - 요구사항의 규칙은 참/거짓으로 판정되는 한 문장이다. 규칙마다 불변식이나 시간 속성을 하나 이상 둔다. 예외: `docs/requirements.md`에서 확인 방법이 "테스트"인 규칙(화면·조회·산식)은 명세에서 빼고 이름이 대응하는 테스트로 확인한다.
 - 안전한 설계 모델은 통과하고, 잘못된 설계 모델은 의도한 규칙에서 반례가 나와야 한다.
+- 규칙 `R07-08`은 이름이 `R07_08_`로 시작하는 불변식이나 속성이다. `RNN_safe*.cfg`는 통과, `RNN_bad_*.cfg`는 적어 둔 규칙에서 반례, `RNN_reach*.cfg`는 중요한 상황이 실제로 생기는지를 확인한다. R10은 규칙이 모두 "테스트"라 명세가 없다.
 - 명세를 바꾸면 `spec/tlc.sh`로 관련 모델을 다시 검사한다.
 
 ## 코드
