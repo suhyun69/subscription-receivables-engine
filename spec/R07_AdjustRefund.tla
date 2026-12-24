@@ -2,7 +2,8 @@
 (* R07: 감액, 상각, 환불, 강제 취소와 승인. 3원짜리 채권 하나와 그 고객의 수납금이다.
    P 순확정액, A 유효 충당액, W 상각액, G 받은 돈, U 미충당 수납금
    줄인 것: 상각 취소와 감액 정정에도 승인이 필요하지만(Q04) 여기서는 승인 없이 언제든 일어나게 두었다.
-   더 많은 경우를 허용하므로 통과하면 승인이 있을 때도 성립한다.
+   더 많은 경우를 허용하므로 통과하면 승인이 있을 때도 성립한다. 수납 취소(Q44)도 같다.
+   담당자가 직접 송금하는 환불(Q43)은 결과를 등록할 때까지 requested로 남는 환불이다.
    강제 취소가 환불을 요청 중인 돈까지 건드리는 경우는 차이 건으로 넘기므로 모델에 없다. *)
 EXTENDS Integers, FiniteSets
 CONSTANTS Refunds,
@@ -16,6 +17,8 @@ CONSTANTS Refunds,
           \* "reexecute":       같은 승인을 두 번 실행할 수 있다
           \* "editapproved":    승인된 금액과 다르게 실행한다
           \* "noreserve":       요청 중인 환불 금액을 묶지 않는다
+          \* "cancelkeeps":     수납을 취소할 때 충당을 풀지 않는다
+          \* "cancelheld":      환불을 요청 중인 수납도 취소할 수 있다
           \* "unknownasfail":   환불 결과를 모르면 실패로 보고 금액을 푼다
 
 VARIABLES invoice, P, A, W, G, U,
@@ -24,7 +27,7 @@ VARIABLES invoice, P, A, W, G, U,
           cr,         \* 감액 거래: [amt, rev]
           rf,         \* 환불: [st, amt]
           charged,    \* 강제 취소가 있었는가
-          returned,   \* 기록용: 실제로 고객에게 돌아간 돈
+          returned,   \* 기록용: 실제로 고객에게 돌아갔거나 취소로 없던 것이 된 돈
           open        \* 기록용: 결과의 증거가 아직 없는 환불
 vars == <<invoice, P, A, W, G, U, appr, wo, cr, rf, charged, returned, open>>
 
@@ -124,6 +127,12 @@ Chargeback(x) ==
      /\ U' = U - fromU
      /\ A' = IF Design = "chargebackkeeps" THEN A ELSE A - (x - fromU)
   /\ UNCHANGED <<invoice, P, W, G, appr, wo, rf, open, cr>>
+\* 잘못 등록한 입금을 취소한다. 충당을 모두 풀고 받은 돈 전액을 뺀다. 이미 돌아간 돈이 있으면 못 한다(Q44)
+CancelReceipt ==
+  /\ G > 0 /\ G = A + U /\ (Held = 0 \/ Design = "cancelheld")
+  /\ returned' = returned + G /\ U' = 0
+  /\ A' = IF Design = "cancelkeeps" THEN A ELSE 0
+  /\ UNCHANGED <<invoice, P, W, G, appr, wo, rf, charged, open, cr>>
 
 Next ==
   \/ \E x \in 2..3 : Receive(x) \/ Chargeback(x)
@@ -131,7 +140,7 @@ Next ==
                      \/ \E k \in Kinds : Approve(k, x)
                      \/ \E f \in Refunds : RequestRefund(f, x)
   \/ \E k \in Kinds : Stale(k)
-  \/ RunCredit \/ RunWriteOff
+  \/ RunCredit \/ RunWriteOff \/ CancelReceipt
   \/ \E f \in Refunds : RefundTimeout(f) \/ RefundConfirmed(f) \/ RefundRejected(f)
 Spec == Init /\ [][Next]_vars
 
@@ -151,4 +160,6 @@ BalanceNotNegative == B >= 0 /\ U >= 0 /\ W >= 0
 NeverCreditUndoesBoth == ~(appr["credit"].runs = 1 /\ wo.rev > 0 /\ U > 0 /\ returned = 0 /\ W = 0 /\ P = 1)
 \* 도달 확인: 감액으로 충당이 풀린 뒤 감액을 되돌려 미수가 다시 생긴다
 NeverCreditTakenBack == ~(cr.rev > 0 /\ B > 0 /\ U > 0 /\ G = 3 /\ returned = 0)
+\* 도달 확인: 완납된 채권이 수납 취소로 되살아난다
+NeverCancelRevives == ~(G = 3 /\ returned = 3 /\ ~charged /\ B = 3 /\ \A f \in Refunds : rf[f].st = "none")
 =============================================================================

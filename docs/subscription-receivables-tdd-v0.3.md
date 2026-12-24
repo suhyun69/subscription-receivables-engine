@@ -28,6 +28,7 @@
 | 충당 취소로 되살아난 미수는 담당자가 처리 | TD-10 |
 | 상각은 고객에게 알리지 않고, 이벤트의 금액 이름을 통일 | TD-09, TD-15 |
 | 감액의 정정과 운영자의 추가 청구, 그 뒤의 납부기한과 자동결제 | DEC-08, DEC-11, TD-08, TD-09, TD-11, T-13 |
+| 결제사를 거치지 않은 수납의 환불, 잘못 등록한 입금의 수납 취소 | DEC-10, TD-10, TD-14 |
 | 보류된 예약 변경의 미리보기와 재확인 API | TD-14 |
 | 연체 안내의 중복 방지 기준 | TD-12 |
 | 채권 인식 정책을 정책 종류에서 뺌 | TD-02, TD-03, TD-04, TD-08, INV-11 |
@@ -133,7 +134,7 @@ flowchart TB
 | DEC-07 | 일시정지/해지는 기본 다음 경계부터 적용. 재개는 재개일을 새 anchor로 설정. 즉시 해지는 정책 승인 시 별도 차감 | PROPOSED |
 | DEC-08 | 최초 결제 후 D+1, +3, +7 재시도(원래 최초 결제 예정일 기준, 예시); 카드 만료 재시도 중지·수단 변경, 미확인은 조회만. 끝난 회수에 추가 청구가 생기면 남은 횟수 안에서 다시 시작(requirements.md Q34). 재발행(Q37), 감액 정정과 운영자의 추가 청구(Q42)도 같음. 감액·취소로 미수가 없어지면 미납 정지를 풀고, 상각이면 담당자가 판단(Q38) | OPEN: 간격, 최대 횟수, 이용정지/해지 조건 |
 | DEC-09 | 본인 명시 충당 대상 우선; 자동 카드 성공은 요청 대상만 충당하고 과납은 잔액으로 보존; 미지정 은행 입금은 검토 후 오래된 납부기한 순 | PROPOSED |
-| DEC-10 | 조정·상각·환불의 maker-checker 승인, 한도는 설정. 확정 금액 과거 수정 금지 | OPEN: 역할/금액 한도 |
+| DEC-10 | 조정·상각·환불·수납 취소의 maker-checker 승인, 한도는 설정. 확정 금액 과거 수정 금지 | OPEN: 역할/금액 한도 |
 | DEC-11 | 최초 출시에서는 회차당 채권 하나 및 납부기한 하나. 현재 회차의 추가 청구는 그 회차의 납부기한을 따른다. 기한이 이미 지났으면 추가 청구 직전의 미수잔액이 0원일 때만 추가 청구일 7일 뒤로 늦추고, 미수가 남았으면 기존 기한을 유지한다. 다음 회차 합산은 그 회차에 귀속 | 확정 (requirements.md Q12, Q33). 감액 정정과 운영자의 추가 청구도 같다(Q42). 채권을 나누지 않는다 |
 | DEC-12 | 정책/가격 버전은 발행 후 불변, 운영 UI는 미리 정의된 옵션과 유효 값만 설정 | PROPOSED |
 | DEC-13 | 원화 요금은 테스트에서 세금 포함 총액으로 취급하고 순세액 분해는 적용하지 않음 | OPEN: 실제 세금·세금계산서 정책 승인 전 운영 청구 차단 |
@@ -694,6 +695,8 @@ Allocate(receiptId, allocations[], operationKey):
 - 환불은 원 수납 및 미충당 사용 가능한 잔액을 대상으로 한다. 원 결제의 환불 가능 여부/금액은 PG 확인 필요.
 - 경우에 따라 기존 충당을 먼저 해제하고(실제 지급 의무가 남으면 B 복원), 수납의 V를 계산한 후 H에 환불 예정액 예약. 환불 승인/요청 TX와 외부 송신을 분리. 실제 지급 확인 전 R을 증가시키지 않는다.
 - 환불 상태 REQUESTED → DISPATCHING → UNKNOWN | SUCCEEDED | FAILED. 미확인 환불은 H를 유지하며 동일 request key로 결과 확인; 확정 실패 시 H 해제. 확정 성공 시 H 감소, R 증가를 같은 TX에서 처리. 부분 성공/부분 반환은 외부 거래 ID별 독립 성공금액 검증.
+- 결제사를 거치지 않은 수납(계좌입금 등)은 담당자가 직접 송금해 환불한다(requirements.md Q43). 승인 실행 때 H에 묶고, 송금 거래번호와 증빙을 등록하면 확정 성공, 송금하지 못한 사유를 등록하면 확정 실패로 처리한다. 외부 호출이 없으므로 DISPATCHING과 UNKNOWN을 거치지 않으며, 등록 전에는 REQUESTED로 남는다. 복원 뒤 대조가 끝나지 않았으면 승인 실행을 막는다(R08-06).
+- 잘못 등록한 입금은 승인받아 수납 취소(`REVERSE_RECEIPT`)로 바로잡는다(requirements.md Q44). 유효 충당을 최근 것부터 모두 풀고 수납 전액을 CANCELLATION으로 기록한다. 원래 수납과 충당 기록은 남는다. 묶인 환불이 있거나 이미 반환된 금액이 있으면 거부한다. 결제사가 확인한 카드 수납은 대상이 아니며 환불이나 강제 취소로 처리한다. 되살아난 미수의 자동결제와 이용정지는 담당자가 처리한다(Q39).
 - 외부 차지백/강제 취소가 먼저 발생하면 현재 예약 및 충당 관계를 확인하고, 필요한 유효 충당을 취소하여 반환된 금액을 반영한다. 고객의 지급 의무 종료 여부는 별도 credit/void policy에 의한다. 관계 없는 채권을 임의 차감하지 않는다.
 - 동시에 환불 요청과 강제 반환이 겹쳐 `R > G` 또는 기존 유효 반환 예약과 모순되는 외부 자료가 오면 raw event는 보존하고 reconcile case를 생성한다. 실제 PG 거래 사실과 내부 금액이 모순된 경우 추가 지급 차단 및 상태 조회 후 승인된 정정; 사용 가능한 잔액이 음수가 되는 원장 반영 금지.
 
@@ -1007,6 +1010,8 @@ ALTER TABLE receipt_movements ADD CONSTRAINT uq_receipt_seq UNIQUE(receipt_id,se
 | POST /admin/receipts/{id}/allocations | 복수 채권에 금액 명시 | TD-10 |
 | POST /admin/allocations/{id}/reverse | 충당 취소 신청 | TD-10 |
 | POST /admin/receipts/{id}/refunds | 환불 승인/비동기 예약 | TD-10/11 |
+| POST /admin/refunds/{id}/manual-result | 담당자가 송금한 환불의 거래번호·증빙 또는 실패 사유 등록 | TD-10 |
+| POST /admin/receipts/{id}/reversal | 잘못 등록한 입금의 취소 승인 요청 | TD-10 |
 | POST /admin/approvals/{id}/decide | 승인/거부, 변경 digest 일치 | TD-14 |
 | POST /receivables/{id}/payments | 권한 있는 직접 납부 의사 | TD-11 |
 | POST /payment-methods | PG token 등록/교체 | TD-11/12 |
@@ -1043,7 +1048,7 @@ ALTER TABLE receipt_movements ADD CONSTRAINT uq_receipt_seq UNIQUE(receipt_id,se
 | SUBSCRIPTION_OPERATOR | 구독 preview/예약/변경 및 취소 |
 | COLLECTION_OPERATOR | 미수 조회, 확인 증빙 등록, 충당, 재시도 요청 |
 | SUPPORT_READONLY | 제한된 고객별 상태 및 마스킹된 이력 |
-| FINANCE_OPERATOR | 조정·환불·상각 요청, 대사 |
+| FINANCE_OPERATOR | 조정·환불·수납 취소·상각 요청, 송금한 환불의 결과 등록, 대사 |
 | APPROVER | 승인 범위 내 검토·승인. 자기 요청 승인 금지 |
 | SYSTEM_WORKER | 특정 command allowlist, 별도 인증 주체·audit actor |
 
