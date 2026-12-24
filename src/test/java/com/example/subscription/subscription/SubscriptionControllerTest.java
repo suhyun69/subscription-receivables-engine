@@ -58,6 +58,19 @@ class SubscriptionControllerTest extends SubscriptionTestSupport {
     }
 
     @Test
+    void 보류된_변경의_새_결과를_보고_다시_확인하면_적용된다() throws Exception {
+        SubscriptionId id = startedWithFirstCycle();
+        String change = heldAnchorChange(id).id().value().toString();
+        JsonNode preview = body(mvc.perform(get("/subscriptions/{id}/changes/{change}/preview", id, change).with(asCustomer()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.preview.effectiveDate").value("2026-04-02")));
+        send("/subscriptions/{id}/changes/{change}/reconfirm", "{\"previewDigest\": \"x\", \"reason\": \"확인\"}", asCustomer(), id, change)
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("PREVIEW_STALE"));
+        send("/subscriptions/{id}/changes/{change}/reconfirm",
+                "{\"previewDigest\": \"%s\", \"reason\": \"확인\"}".formatted(preview.get("digest").asString()), asCustomer(), id, change)
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPLIED"));
+    }
+
+    @Test
     void 운영자가_시작하고_정지하고_푼다() throws Exception {
         String request = """
                 {"customerId": "%s", "planVersionId": "%s", "billingPolicyId": "%s", "dunningPolicyId": "%s", "reason": "가입"}"""

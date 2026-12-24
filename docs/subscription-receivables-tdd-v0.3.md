@@ -20,6 +20,10 @@
 | 회수가 끝난 채권에 추가 청구가 생기면 남은 횟수 안에서 자동결제 재예약 | DEC-08, TD-11, TD-12, T-08 |
 | 보류된 예약 변경을 다시 확인받아 적용 | TD-04, TD-05, T-03 |
 | 자동결제 예정일은 납부기한까지만 변경 | TD-06, T-02 |
+| 저장 시각을 고객 락을 잡은 뒤에 정하고, 과거 조회는 진행 중인 거래가 끝난 뒤에 답함 | TD-03, TD-09 |
+| 충당의 기록 순번(`allocations.seq`) | TD-03 |
+| 완납과 재개는 거래마다 한 번만 알림 | TD-15 |
+| 보류된 예약 변경의 미리보기와 재확인 API | TD-14 |
 | 연체 안내의 중복 방지 기준 | TD-12 |
 | 채권 인식 정책을 정책 종류에서 뺌 | TD-02, TD-03, TD-04, TD-08, INV-11 |
 | 환불 요청(`refunds`)의 소유를 finance로 옮기고 확인된 반환은 `receipt_returns`에 기록 | TD-01, TD-03 |
@@ -196,7 +200,7 @@ flowchart TB
 - `Money(amountMinor: long, currency: KRW)`: 원화 정수 저장. 외부 금액의 통화·소수값·범위 검증, 계산 중 BigDecimal/정수 유리수로 명시적 반올림; double/float 금지. 합산 overflow 방지 및 금액 상한 정책. 외부 포맷은 문자열 또는 안전 정수 표현.
 - 모든 식별자 UUID(서버 생성). UUID v7은 정렬 가능성의 선택이지 업무 회차 순서 또는 동시성 보장의 근거가 아니다. `cycle_number`는 구독 내 증가 정수, `entry_seq`는 채권/수납 안에서 증가한다.
 - `LocalDate`: 이용기간·기준일·회차 청구 예정일·납부기한·귀속일. `Instant`/DB timestamptz: 실제 외부 거래 발생·수신·처리 시각. `ZoneId`로 날짜 경계를 명시.
-- `occurred_at` = 실제 업무/외부 거래 발생 시각, `recorded_at` = 시스템 기록 시각, `posting_date` = 금액이 귀속되는 영업일, `effective_date` = 계약 상태가 적용되는 일자. 하나의 created_at으로 대체 금지.
+- `occurred_at` = 실제 업무/외부 거래 발생 시각, `recorded_at` = 시스템 기록 시각(고객 락을 잡은 뒤에 정하고 한 거래의 모든 기록이 같은 값), `posting_date` = 금액이 귀속되는 영업일, `effective_date` = 계약 상태가 적용되는 일자. 하나의 created_at으로 대체 금지.
 - `customer_id`: 고객 소유 관계 검증. 결제수단은 PG token 및 마스킹 표시 정보만 보관. 원 카드번호·보안코드 저장 금지.
 
 ### 3.2 리소스 관계
@@ -247,7 +251,7 @@ erDiagram
 | financial_operations | id, operation_key UNIQUE, type, actor, reason, correlation_id, approval_id nullable, occurred_at, posting_date, recorded_at | R06-03, R07-07 |
 | receivable_movements | id, receivable_id, operation_id, seq, kind, amount_signed, balance_after, ref_document_id, ref_allocation_id, reverses_movement_id, posting_date | R07-01/06, R08-02/03 |
 | receipts | id, customer_id nullable, source, source_account, external_txn_id, gross_amount, returned_amount, allocated_amount, refund_reserved_amount, status, received_at, proof_ref, version | R05-01/02/06 |
-| allocations | id, operation_id, receipt_id, receivable_id, signed_amount, reverses_allocation_id nullable, reason, posting_date, recorded_at | R05-03/04/05/07 |
+| allocations | id, operation_id, receipt_id, receivable_id, signed_amount, reverses_allocation_id nullable, reason, posting_date, recorded_at, seq (기록한 순서) | R05-03/04/05/07 |
 | receipt_movements | id, receipt_id, operation_id, seq, kind, amount_signed, available_after, allocation_id, refund_id, reversal_ref, posting_date | R05-06/07, R07-04 |
 | payment_attempts | id, receivable_id, attempt_no, amount, provider, payment_method_id, provider_request_key, provider_txn_id nullable, status, failure_class, requested_at, resolved_at | R03-04/05, R04-01 |
 | collection_cases | receivable_id PK, dunning_policy_id, status, initial_collection_date, next_attempt_on, attempts_sent, max_attempts, stop_reason | R03-03, R04-02/03/07 |
@@ -605,7 +609,7 @@ Credit(receivableId, x, approval, operationKey):
 
 ### 9.4 특정 기준일 잔액·마감
 
-- 금융 movement에 posting_date와 recorded_at을 모두 보존한다. `asOfDate`: posting_date <= 기준 현지 일자. `knownAt`: recorded_at <= 조회 시점. '현재 알고 있는 과거 기준일 잔액'과 '그 당시 알고 있던 잔액'은 구별하여 API에 두 조건을 명시한다. 둘 다 외부 거래 발생일과 다를 수 있다.
+- 금융 movement에 posting_date와 recorded_at을 모두 보존한다. `asOfDate`: posting_date <= 기준 현지 일자. `knownAt`: recorded_at <= 조회 시점. 답하기 전에 그 고객의 진행 중인 거래가 끝나기를 기다린다. 기다리지 않으면 이미 답한 시점의 기록이 뒤늦게 저장된다. '현재 알고 있는 과거 기준일 잔액'과 '그 당시 알고 있던 잔액'은 구별하여 API에 두 조건을 명시한다. 둘 다 외부 거래 발생일과 다를 수 있다.
 - 마감된 귀속일의 거래나 원본 entry 변경 금지. 늦게 확인된 외부 거래와 정정은 승인 정책에 따라 열린 귀속일에 기록하며 원 발생 시각/대상 기간을 보존한다. 마감 잠금과 금액 기록은 TD-13 공통 락 규칙을 사용한다.
 - 과거 기준일 집계는 현재 projection을 사용하지 않고 조건에 해당하는 movement 합으로 계산한다. `balance_after`는 기록 순서 기준이므로 과거 posting 순서로 재해석하지 않는다.
 - 감사/대사 작업은 원장 합과 projection 비교. 차이가 발견되면 대상 업무 중지 및 운영 case; 확인 없이 임의 보정하지 않는다.
@@ -980,6 +984,8 @@ ALTER TABLE receipt_movements ADD CONSTRAINT uq_receipt_seq UNIQUE(receipt_id,se
 | POST /subscriptions/{id}/changes/preview | 요금제·anchor·pause·cancel 등의 변경 예상 line/digest | TD-04/06/07 |
 | POST /subscriptions/{id}/changes | 적용/예약, preview digest | TD-04/05 |
 | POST /subscriptions/{id}/changes/{changeId}/cancel | 예약 취소 | TD-04 |
+| GET /subscriptions/{id}/changes/{changeId}/preview | 보류된 변경을 지금 적용할 때의 예상 결과/digest | TD-04 |
+| POST /subscriptions/{id}/changes/{changeId}/reconfirm | 보류된 변경을 다시 확인받아 바로 적용. preview digest, 운영자의 요금제 변경은 증빙 필수 | TD-04/05 |
 | GET /subscriptions/{id}/cycles | 회차 및 각 forecast/issued/settled/outstanding | TD-06/08 |
 | GET /admin/receivables?customerId=&asOfDate=&knownAt= | 필터 및 채권 합계 | TD-09/16 |
 | GET /admin/receivables/{id}/movements | 원장 상세/거래 후 잔액 | TD-09 |
@@ -1085,6 +1091,7 @@ ApprovalRequest는 제안 업무, 요청할 때 본 금액과 잔액(`observed_s
 ### 15.2 전달 및 수신 규약
 
 - Transactional Outbox: 거래 실행기가 업무 원본·movement·event row와 destination별 전달 row를 같은 TX에 커밋. 별도 dispatcher가 전달 row를 lease로 claim; 성공 ACK 전 죽을 수 있어 재전송 허용(at-least-once). Outbox 이벤트 ID는 재전송할 때 동일.
+- `RECEIVABLE_SETTLED`와 `RECEIVABLE_REOPENED`는 거래의 처음과 마지막 잔액을 비교해 채권마다 한 번만 만든다. 충당을 풀고 감액하는 거래처럼 중간에만 잔액이 생겼다 없어지면 만들지 않는다.
 - 이벤트 순서는 `position`으로 정한다. 고객 락 아래에서 넣으므로 같은 고객의 이벤트는 저장된 순서대로 커진다. 수신자는 eventId 중복 제거; 낮은 position 무시만으로 금융 거래를 누락하지 않고 필요한 순서/간격 확인 및 재조회. 비즈니스 projection에는 position, 거래 원장은 event/op natural key 기반.
 - 시스템별 destination 상태 PENDING/ACKED/DEAD/HANDLED. 전송 중은 lease로, 재시도 대기는 PENDING과 다음 시도 시각으로 나타낸다. HANDLED는 담당자가 사유를 적고 끝낸 것이다. 재시도 간격, 오류, 다음 시도 시각, 운영 재처리 기록. DEAD는 금액 롤백을 의미하지 않는다. 운영자가 원 event ID로 재전송.
 - 외부 webhook: TLS, PG 계약에 따른 서명·원문 body 검증, replay 허용 시간 등 검증, payload hash/증빙 보존(민감 정보 보호). 검증 후 inbox 저장 커밋 전에 성공 응답 금지. 검증 실패는 별도 기록하되 금융 반영 금지. durable 수신 ACK 이후 business processing 비동기 가능.

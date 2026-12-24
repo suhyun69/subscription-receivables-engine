@@ -25,7 +25,6 @@ import com.example.subscription.subscription.application.ChangePreview.Condition
 import com.example.subscription.subscription.application.port.Subscription;
 import com.example.subscription.subscription.application.port.SubscriptionStatus;
 import com.example.subscription.subscription.application.port.SubscriptionTerm;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -41,12 +40,11 @@ class ChangePreviewer {
     private final CatalogQueries catalog;
     private final SubscriptionStore subscriptions;
     private final ChangeStore changes;
-    /** 즉시 업그레이드에만 쓴다. 채권 모듈이 병합되기 전에는 빈이 없다. */
-    private final ObjectProvider<ReceivableQueries> receivables;
+    private final ReceivableQueries receivables;
     private final JsonMapper json;
 
     ChangePreviewer(CycleCalculator calculator, BillingQueries billing, CatalogQueries catalog,
-            SubscriptionStore subscriptions, ChangeStore changes, ObjectProvider<ReceivableQueries> receivables, JsonMapper json) {
+            SubscriptionStore subscriptions, ChangeStore changes, ReceivableQueries receivables, JsonMapper json) {
         this.calculator = calculator;
         this.billing = billing;
         this.catalog = catalog;
@@ -82,6 +80,14 @@ class ChangePreviewer {
         SubscriptionTerm term = subscriptions.latestTerm(subscription.id());
         return confirmable(nextCycle(subscription, term, request, new NextCycle(subscription.nextCycleNumber(),
                 subscription.nextServiceStart(), subscription.anchorDay(), term.planVersionId())));
+    }
+
+    /** 보류된 변경을 다시 확인받으면 어떻게 되는가(Q36). 적용할 때와 같은 방법으로 계산한다. */
+    ConfirmablePreview forHeld(Subscription subscription, ScheduledChange held) {
+        if (held.request().type() == ChangeType.PAUSE) {
+            return confirmable(stop(subscription, subscriptions.latestTerm(subscription.id()), held.request(), held.effectiveDate()));
+        }
+        return forApplication(subscription, held.request());
     }
 
     /** 같은 회차를 바꾸기 전 요금제로 청구했을 금액. */
@@ -169,7 +175,7 @@ class ChangePreviewer {
                 catalog.planVersion(request.planVersionId()),
                 discounted ? catalog.discountPolicy(term.discountPolicyId()) : null,
                 discounted ? cycle.discountOrdinal() : 1, cycle.plan(), today);
-        Receivable receivable = receivables.getObject().findByCycle(cycle.id()).orElseThrow(() ->
+        Receivable receivable = receivables.findByCycle(cycle.id()).orElseThrow(() ->
                 new BusinessException(ErrorCode.INVALID_STATE, "이번 회차의 채권이 없다"));
         return new ChangePreview(request.type(), request.timing(), today, current(subscription, term),
                 new Conditions(SubscriptionStatus.ACTIVE, subscription.anchorDay(), request.planVersionId()), cycle.plan(),

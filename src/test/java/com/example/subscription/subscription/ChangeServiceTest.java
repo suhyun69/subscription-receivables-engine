@@ -187,6 +187,85 @@ class ChangeServiceTest extends SubscriptionTestSupport {
         assertThat(queries.findDueForBilling(NEXT, 10)).extracting(Subscription::id).containsExactly(id);
     }
 
+    /** 잘못된 설계 forceheld: 담당자가 다시 확인받지 않고 보류된 변경을 적용한다. */
+    @Test
+    @TlaInvariant({"R01.R01_06_AppliedAsPreviewed", "R01.R01_04_AppliedBeforeInvoice"})
+    void R01_06_보류된_변경은_새_결과를_다시_확인받아야_적용되고_적용일은_원래대로다() {
+        SubscriptionId id = startedWithFirstCycle();
+        ScheduledChange held = heldAnchorChange(id);
+        clock.moveTo(LocalDate.of(2026, 4, 5));
+        changes.applyDue(id, NEXT);
+        assertThat(find(held).status()).isEqualTo(ChangeStatus.HELD);
+
+        // 처음 확인한 결과로는 안 된다. 그 값은 이미 달라졌다.
+        assertThatThrownBy(() -> reconfirm(id, held, held.previewDigest(), null, self)).satisfies(is(ErrorCode.PREVIEW_STALE));
+        var now = changes.previewHeld(id, held.id(), self);
+        assertThat(now.preview().effectiveDate()).isEqualTo(NEXT);
+        ScheduledChange applied = reconfirm(id, held, now.digest(), null, self);
+
+        assertThat(applied.status()).isEqualTo(ChangeStatus.APPLIED);
+        assertThat(applied.effectiveDate()).isEqualTo(NEXT);
+        assertThat(applied.previewDigest()).isEqualTo(now.digest());
+        assertThat(applied.heldReason()).isNull();
+        // 밀린 4월 2일 회차부터 바뀐 조건으로 확정할 수 있다.
+        assertThat(queries.get(id).anchorDay()).isEqualTo(15);
+        assertThat(queries.hasUnappliedChange(id, NEXT)).isFalse();
+        assertThat(queries.findDueForBilling(NEXT, 10)).extracting(Subscription::nextServiceStart).containsExactly(NEXT);
+        assertThat(jdbc.sql("SELECT effective_date FROM audit_logs WHERE action = 'ANCHOR_DAY_CHANGED'")
+                .query(LocalDate.class).single()).isEqualTo(NEXT);
+        assertThat(count("audit_logs", "action = 'CHANGE_RECONFIRMED' AND before_value ->> 'status' = 'HELD'")).isEqualTo(1);
+    }
+
+    @Test
+    @TlaInvariant("R01.R01_06_AppliedAsPreviewed")
+    void R01_06_다시_확인받은_뒤에_또_달라지면_다시_보류하고_몇_번이든_다시_확인받을_수_있다() {
+        SubscriptionId id = startedWithFirstCycle();
+        ScheduledChange held = heldAnchorChange(id);
+        // 다시 확인받은 직후 처리가 멈추고 그 사이에 결과가 달라진 상태.
+        jdbc.sql("UPDATE scheduled_changes SET status = 'SCHEDULED', held_reason = NULL WHERE id = ?").param(held.id().value()).update();
+        changes.applyDue(id, NEXT);
+        assertThat(find(held).status()).isEqualTo(ChangeStatus.HELD);
+        assertThat(queries.get(id).anchorDay()).isEqualTo(2);
+
+        String digest = changes.previewHeld(id, held.id(), self).digest();
+        assertThat(reconfirm(id, held, digest, null, self).status()).isEqualTo(ChangeStatus.APPLIED);
+        assertThat(count("audit_logs", "action = 'CHANGE_HELD'")).isEqualTo(2);
+    }
+
+    @Test
+    void 운영자가_보류된_요금제_변경을_처리하려면_다시_확인받은_증빙이_있어야_한다() {
+        SubscriptionId id = startedWithFirstCycle();
+        ScheduledChange anchor = schedule(id, anchor(15));
+        ScheduledChange held = schedule(id, plan(cheap));
+        changes.withdraw(id, anchor.id(), "취소", key(), self);
+        applyOn(id, NEXT);
+        assertThat(find(held).status()).isEqualTo(ChangeStatus.HELD);
+
+        String digest = changes.previewHeld(id, held.id(), OPERATOR).digest();
+        assertThatThrownBy(() -> reconfirm(id, held, digest, null, OPERATOR)).satisfies(is(ErrorCode.INVALID_REQUEST));
+        ScheduledChange applied = reconfirm(id, held, digest, "call-7", OPERATOR);
+        assertThat(applied.status()).isEqualTo(ChangeStatus.APPLIED);
+        assertThat(applied.consentRef()).isEqualTo("call-7");
+        assertThat(queries.termOn(id, NEXT).planVersionId()).isEqualTo(cheap);
+        assertThat(count("plan_change_settlements", "change_id = ?", held.id().value())).isEqualTo(1);
+    }
+
+    @Test
+    void 보류되지_않았거나_끝난_변경과_이용_중이_아닌_구독의_변경은_다시_확인받을_수_없다() {
+        SubscriptionId id = startedWithFirstCycle();
+        ScheduledChange held = heldAnchorChange(id);
+        String digest = changes.previewHeld(id, held.id(), self).digest();
+        var stranger = new Actor("other", Set.of(Role.CUSTOMER), com.example.subscription.common.id.CustomerId.newId());
+        assertThatThrownBy(() -> reconfirm(id, held, digest, null, stranger)).satisfies(is(ErrorCode.NOT_FOUND));
+        assertThatThrownBy(() -> changes.previewHeld(id, held.id(), stranger)).satisfies(is(ErrorCode.NOT_FOUND));
+
+        service.suspend(id, "제한", key(), OPERATOR);
+        assertThatThrownBy(() -> reconfirm(id, held, digest, null, self)).satisfies(is(ErrorCode.INVALID_STATE));
+        changes.withdraw(id, held.id(), "취소", key(), self);
+        assertThatThrownBy(() -> reconfirm(id, held, digest, null, self)).satisfies(is(ErrorCode.INVALID_STATE));
+        assertThat(queries.get(id).anchorDay()).isEqualTo(2);
+    }
+
     @Test
     void 같은_날의_해지는_요금제_변경보다_먼저_적용된다() {
         SubscriptionId id = startedWithFirstCycle();
@@ -389,13 +468,8 @@ class ChangeServiceTest extends SubscriptionTestSupport {
                 .isEqualTo("2>15 2026-04-02 고객 요청");
     }
 
-    private ScheduledChange heldAnchorChange(SubscriptionId id) {
-        ScheduledChange plan = schedule(id, plan(cheap));
-        ScheduledChange anchor = schedule(id, anchor(15));
-        changes.withdraw(id, plan.id(), "취소", key(), self);
-        applyOn(id, NEXT);
-        assertThat(find(anchor).status()).isEqualTo(ChangeStatus.HELD);
-        return anchor;
+    private ScheduledChange reconfirm(SubscriptionId id, ScheduledChange held, String digest, String consentRef, Actor actor) {
+        return changes.reconfirm(id, held.id(), digest, "다시 확인", consentRef, key(), actor);
     }
 
     private LocalDate upgradeDueDate(SubscriptionId id) {

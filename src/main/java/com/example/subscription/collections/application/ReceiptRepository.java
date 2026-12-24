@@ -34,7 +34,7 @@ class ReceiptRepository implements ReceiptQueries {
                              THEN a.amount + coalesce((SELECT sum(c.amount) FROM allocations c
                                                        WHERE c.reverses_allocation_id = a.id), 0)::bigint
                              ELSE 0 END AS effective
-            FROM allocations a JOIN receipt_movements m ON m.allocation_id = a.id
+            FROM allocations a
             """;
 
     private final JdbcClient jdbc;
@@ -61,16 +61,14 @@ class ReceiptRepository implements ReceiptQueries {
 
     @Override
     public List<Allocation> effectiveAllocationsOf(ReceivableId receivableId) {
-        // 한 거래에서 여러 수납을 충당하면 저장 시각이 같다. 그때는 순서가 정해져 있지 않으므로 늘 같은 순서만 지킨다.
-        return allocations("WHERE a.receivable_id = ? AND a.reverses_allocation_id IS NULL"
-                + " ORDER BY a.recorded_at DESC, m.seq DESC, a.id", receivableId.value())
+        return allocations("WHERE a.receivable_id = ? AND a.reverses_allocation_id IS NULL ORDER BY a.seq DESC", receivableId.value())
                 .stream().filter(allocation -> allocation.effective().positive()).toList();
     }
 
     @Override
     @TlaVariable("R05.rows")
     public List<Allocation> allocationsOf(ReceiptId receiptId) {
-        return allocations("WHERE a.receipt_id = ? ORDER BY m.seq", receiptId.value());
+        return allocations("WHERE a.receipt_id = ? ORDER BY a.seq", receiptId.value());
     }
 
     @Override

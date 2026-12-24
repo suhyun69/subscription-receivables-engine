@@ -16,7 +16,7 @@ public interface SubscriptionQueries {
 
     List<Subscription> findByCustomer(CustomerId customerId);
 
-    /** 다음 회차가 그 날짜까지 시작하는 이용 중인 구독. 오래된 것부터 돌려준다. */
+    /** 다음 회차가 그 날짜까지 시작하는 이용 중인 구독. 보류된 변경 때문에 확정할 수 없는 것은 뺀다(Q32). 오래된 것부터 돌려준다. */
     List<Subscription> findDueForBilling(LocalDate date, int limit);
 
     /** 그 날짜까지 적용해야 하는데 예약이나 보류로 남은 변경이 있는가(Q16, Q32). */

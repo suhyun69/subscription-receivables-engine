@@ -18,7 +18,7 @@ public final class TestPostgres {
     }
 
     private static PostgreSQLContainer start() {
-        var container = new PostgreSQLContainer("postgres:17-alpine");
+        var container = new PostgreSQLContainer("postgres:17-alpine").withCommand("postgres", "-c", "max_connections=300");
         container.start();
         try (var connection = DriverManager.getConnection(
                      container.getJdbcUrl(), container.getUsername(), container.getPassword());

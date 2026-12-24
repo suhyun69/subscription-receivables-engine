@@ -229,6 +229,19 @@ class ReceiptLedgerTest extends LedgerFixture {
         assertThat(effective).extracting(Allocation::effective).containsExactly(Money.won(1_000), Money.won(600));
     }
 
+    /** 한 거래의 충당은 저장 시각이 같다. 번호는 무작위라 여러 번 해도 순서가 맞아야 한다. */
+    @Test
+    void 한_거래에서_여러_수납을_충당해도_나중에_기록한_것부터_돌려준다() {
+        ReceivableId receivable = data.receivable(customer, Money.won(9_000));
+        var sources = List.of(received(customer, 1_000), received(customer, 1_000), received(customer, 1_000),
+                received(customer, 1_000), received(customer, 1_000), received(customer, 1_000));
+        var recorded = new ArrayList<AllocationId>();
+        run(customer, context -> sources.forEach(source ->
+                recorded.add(ledger.allocate(context, source, receivable, Money.won(1_000), "입금 대조"))));
+        assertThat(receipts.effectiveAllocationsOf(receivable)).extracting(Allocation::id)
+                .containsExactlyElementsOf(recorded.reversed());
+    }
+
     /** 수납 셋과 채권 셋에서 충당, 취소, 환불 묶기와 풀기, 반환을 무작위로 되풀이한다. */
     @ParameterizedTest
     @ValueSource(longs = {1, 2, 3, 4})

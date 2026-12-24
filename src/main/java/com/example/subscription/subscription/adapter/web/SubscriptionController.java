@@ -46,6 +46,9 @@ class SubscriptionController {
     record Reason(String reason) {
     }
 
+    record ReconfirmBody(String previewDigest, String reason, String consentRef) {
+    }
+
     record StartBody(UUID customerId, UUID planVersionId, UUID billingPolicyId, UUID discountPolicyId, UUID dunningPolicyId,
             String reason) {
     }
@@ -95,7 +98,20 @@ class SubscriptionController {
         return changes.withdraw(new SubscriptionId(id), new ChangeId(changeId), body.reason(), key, currentActor.get());
     }
 
-    /** 담당자를 기다리는 변경(Q32). 취소하면 밀린 회차가 다시 확정된다. */
+    /** 보류된 변경을 지금 적용하면 어떻게 되는가. 고객에게 다시 확인받을 내용이다(Q36). */
+    @GetMapping("/subscriptions/{id}/changes/{changeId}/preview")
+    ConfirmablePreview previewHeld(@PathVariable UUID id, @PathVariable UUID changeId) {
+        return changes.previewHeld(new SubscriptionId(id), new ChangeId(changeId), currentActor.get());
+    }
+
+    @PostMapping("/subscriptions/{id}/changes/{changeId}/reconfirm")
+    ScheduledChange reconfirm(@PathVariable UUID id, @PathVariable UUID changeId, @RequestHeader(REQUEST_KEY) String key,
+            @RequestBody ReconfirmBody body) {
+        return changes.reconfirm(new SubscriptionId(id), new ChangeId(changeId), body.previewDigest(), body.reason(),
+                body.consentRef(), key, currentActor.get());
+    }
+
+    /** 담당자를 기다리는 변경(Q32). 다시 확인받아 적용하거나 취소하면 밀린 회차가 다시 확정된다. */
     @GetMapping("/admin/held-changes")
     List<ScheduledChange> held() {
         return changes.held(PAGE_SIZE, currentActor.get());

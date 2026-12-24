@@ -48,6 +48,8 @@ CREATE TABLE allocations (
     operation_id           uuid   NOT NULL REFERENCES financial_operations,
     posting_date           date   NOT NULL,
     recorded_at            timestamptz NOT NULL,
+    -- 기록한 순서. 한 거래의 충당은 저장 시각이 같아 시각으로는 최근 것을 가릴 수 없다(Q05).
+    seq                    bigint GENERATED ALWAYS AS IDENTITY,
     UNIQUE (id, receipt_id, receivable_id),
     UNIQUE (id, receivable_id),
     -- 수납과 채권의 고객이 같아야 한다.
@@ -57,7 +59,7 @@ CREATE TABLE allocations (
     CONSTRAINT ck_allocation_sign CHECK (CASE WHEN reverses_allocation_id IS NULL THEN amount > 0 ELSE amount < 0 END)
 );
 CREATE INDEX ON allocations (receipt_id);
-CREATE INDEX ON allocations (receivable_id, recorded_at);
+CREATE INDEX ON allocations (receivable_id, seq);
 CREATE INDEX ON allocations (reverses_allocation_id);
 
 -- 충당 취소의 누계는 원래 충당액을 넘지 않는다(R05-07). 동시에 취소하는 것은 고객 락이 막는다.

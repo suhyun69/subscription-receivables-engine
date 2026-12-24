@@ -28,6 +28,7 @@ import com.example.subscription.finance.application.port.OperationContext;
 import com.example.subscription.finance.application.port.OperationType;
 import com.example.subscription.finance.application.port.Operations;
 import com.example.subscription.subscription.application.ChangeRequest;
+import com.example.subscription.subscription.application.ChangeStatus;
 import com.example.subscription.subscription.application.ChangeService;
 import com.example.subscription.subscription.application.ChangeService.ConfirmedChange;
 import com.example.subscription.subscription.application.ChangeTiming;
@@ -45,12 +46,10 @@ import com.example.subscription.testing.TestData;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 /** 월 10,000원 요금제와 정책을 두고 2026년 3월 2일에 시작한다. */
 @IntegrationTest
-@Import(MissingPorts.class)
 abstract class SubscriptionTestSupport {
 
     static final Actor OPERATOR = new Actor("kim", Set.of(Role.SUBSCRIPTION_OPERATOR), null);
@@ -167,6 +166,16 @@ abstract class SubscriptionTestSupport {
     void applyOn(SubscriptionId id, LocalDate date) {
         clock.moveTo(date);
         changes.applyDue(id, date);
+    }
+
+    /** 앞서 예약한 요금제 변경이 취소돼 확인한 금액이 달라진 기준일 변경. 적용일은 4월 2일이다. */
+    ScheduledChange heldAnchorChange(SubscriptionId id) {
+        ScheduledChange plan = schedule(id, plan(data.planVersion(Money.won(6_000))));
+        ScheduledChange anchor = schedule(id, anchor(15));
+        changes.withdraw(id, plan.id(), "취소", key(), self);
+        applyOn(id, NEXT);
+        assertThat(find(anchor).status()).isEqualTo(ChangeStatus.HELD);
+        return anchor;
     }
 
     ScheduledChange find(ScheduledChange change) {

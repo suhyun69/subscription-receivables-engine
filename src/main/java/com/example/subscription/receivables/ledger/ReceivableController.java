@@ -57,10 +57,7 @@ class ReceivableController {
         requireReader();
         LocalDate date = asOfDate == null ? time.today() : asOfDate;
         Instant known = knownAt == null ? time.now() : knownAt;
-        var receivable = queries.get(new ReceivableId(id));
-        return queries.movements(receivable.id()).stream()
-                .filter(movement -> !movement.postingDate().isAfter(date) && !movement.recordedAt().isAfter(known))
-                .toList();
+        return queries.movementsAsOf(new ReceivableId(id), date, known);
     }
 
     private void requireReader() {

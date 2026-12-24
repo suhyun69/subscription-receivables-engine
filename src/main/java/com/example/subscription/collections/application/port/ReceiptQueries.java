@@ -17,7 +17,7 @@ public interface ReceiptQueries {
 
     List<Receipt> findByCustomer(CustomerId customerId);
 
-    /** 채권에 남아 있는 유효 충당. 가장 최근 것부터다(Q05). */
+    /** 채권에 남아 있는 유효 충당. 가장 나중에 기록한 것부터고, 한 거래에서 기록한 것끼리도 순서가 있다(Q05). */
     List<Allocation> effectiveAllocationsOf(ReceivableId receivableId);
 
     /** 수납에서 나간 모든 충당과 취소. 기록한 순서다. */

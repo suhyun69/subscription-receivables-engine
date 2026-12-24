@@ -107,6 +107,14 @@ class ChangeStore {
                 .params(reason, id.value()).update());
     }
 
+    /** 새로 확인받은 결과로 다시 예약한다. 적용일은 그대로다. {@code consentRef}가 없으면 이전 증빙을 남긴다. */
+    void markReconfirmed(ChangeId id, ConfirmablePreview confirmed, String consentRef) {
+        requireUpdated(jdbc.sql("""
+                UPDATE scheduled_changes SET status = 'SCHEDULED', held_reason = NULL, preview = ?::jsonb, preview_digest = ?,
+                    consent_ref = coalesce(?, consent_ref) WHERE id = ? AND status = 'HELD'""")
+                .params(json.writeValueAsString(confirmed.preview()), confirmed.digest(), consentRef, id.value()).update());
+    }
+
     void markWithdrawn(ChangeId id) {
         requireUpdated(jdbc.sql("UPDATE scheduled_changes SET status = 'WITHDRAWN' WHERE id = ? AND status IN ('SCHEDULED', 'HELD')")
                 .param(id.value()).update());

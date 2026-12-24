@@ -15,7 +15,8 @@ GRANT UPDATE (name, service_terms, sales_status) ON plans TO ${app_role};
 GRANT UPDATE (price, audience, effective_from, status, published_at, published_by) ON plan_versions TO ${app_role};
 GRANT UPDATE (config, effective_from, status, published_at, published_by) ON policy_versions TO ${app_role};
 GRANT UPDATE (status, suspended_for, anchor_day, next_cycle_number, next_service_start, version) ON subscriptions TO ${app_role};
-GRANT UPDATE (status, held_reason, preview, preview_digest, applied_operation_id, applied_at) ON scheduled_changes TO ${app_role};
+GRANT UPDATE (status, held_reason, preview, preview_digest, consent_ref, applied_operation_id, applied_at)
+    ON scheduled_changes TO ${app_role};
 
 GRANT UPDATE (kind, service_start, service_end, reference_start, reference_end, billing_date, due_date, collection_date,
     status, term_id, discount_ordinal, finalized_on, version) ON billing_cycles TO ${app_role};

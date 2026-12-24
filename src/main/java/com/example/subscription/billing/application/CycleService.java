@@ -110,7 +110,7 @@ public class CycleService {
     }
 
     /**
-     * 자동결제 예정일을 옮긴다(R02-03). 확정한 회차면 회수 일정도 같은 거래에서 옮긴다.
+     * 자동결제 예정일을 납부기한까지로 옮긴다(R02-03, Q35). 확정한 회차면 회수 일정도 같은 거래에서 옮긴다.
      *
      * @param expectedVersion 화면에서 본 회차의 버전. 그 사이에 바뀌었으면 거부한다
      */
@@ -133,17 +133,22 @@ public class CycleService {
             if (collectionDate.isBefore(context.today()) || collectionDate.isBefore(cycle.plan().billingDate())) {
                 throw new BusinessException(ErrorCode.INVALID_REQUEST, "예정일은 오늘이나 청구일보다 빠를 수 없다");
             }
-            if (cycle.finalized()) {
-                moveSchedule(context, cycleId, collectionDate);
+            // 추가 청구로 늦춘 기한은 채권에만 있다(Q33).
+            Receivable receivable = cycle.finalized() ? payable(cycleId) : null;
+            LocalDate dueDate = receivable == null ? cycle.plan().dueDate() : receivable.dueDate();
+            if (collectionDate.isAfter(dueDate)) {
+                throw new BusinessException(ErrorCode.INVALID_REQUEST, "예정일은 납부기한보다 늦을 수 없다: " + dueDate);
+            }
+            if (receivable != null) {
+                schedule.moveTo(context, receivable.id(), collectionDate);
             }
             return commands.moveCollectionDate(context, cycle, collectionDate);
         });
     }
 
-    private void moveSchedule(OperationContext context, CycleId cycleId, LocalDate collectionDate) {
-        Receivable receivable = receivables.findByCycle(cycleId).filter(found -> found.balance().positive())
+    private Receivable payable(CycleId cycleId) {
+        return receivables.findByCycle(cycleId).filter(found -> found.balance().positive())
                 .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_STATE, "결제할 금액이 없는 회차다"));
-        schedule.moveTo(context, receivable.id(), collectionDate);
     }
 
     public Overview overview(SubscriptionId subscriptionId, Actor actor) {

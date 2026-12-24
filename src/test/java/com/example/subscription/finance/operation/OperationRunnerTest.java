@@ -30,6 +30,7 @@ import com.example.subscription.finance.application.port.OperationType;
 import com.example.subscription.finance.application.port.OperationWork;
 import com.example.subscription.finance.application.port.Operations;
 import com.example.subscription.testing.IntegrationTest;
+import com.example.subscription.testing.MutableClock;
 import com.example.subscription.testing.TestPostgres;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -48,6 +49,8 @@ class OperationRunnerTest {
     Operations operations;
     @Autowired
     JdbcClient jdbc;
+    @Autowired
+    MutableClock clock;
 
     record Result(int number) {
     }
@@ -200,6 +203,51 @@ class OperationRunnerTest {
         assertThat(count("financial_operations")).isEqualTo(2);
     }
 
+    /** 기다리기 전에 정한 시각으로 저장하면, 이미 답한 어제의 잔액이 바뀐다. */
+    @Test
+    @TlaInvariant("R08.R08_03_PastAnswerStable")
+    void R08_03_자정을_넘겨_락을_기다린_거래의_저장_시각은_락을_잡은_뒤다() throws Exception {
+        jdbc.sql("INSERT INTO customer_locks (customer_id) VALUES (?)").param(customer.value()).update();
+        var saved = new AtomicReference<OperationContext>();
+        try (var other = TestPostgres.connectAsApp(); var statement = other.createStatement()) {
+            other.setAutoCommit(false);
+            statement.execute("SELECT 1 FROM customer_locks WHERE customer_id = '" + customer.value() + "' FOR UPDATE");
+            var waiting = CompletableFuture.runAsync(() -> run(command(KIM, "key", "내용"), context -> {
+                audit(context);
+                saved.set(context);
+            }));
+            awaitLockWait();
+            clock.moveTo(LocalDate.of(2026, 3, 3));
+            other.rollback();
+            waiting.get(10, TimeUnit.SECONDS);
+        }
+        assertThat(saved.get().recordedAt()).isEqualTo(clock.instant());
+        // 요청한 날의 거래인 것은 바뀌지 않는다.
+        assertThat(saved.get().today()).isEqualTo(LocalDate.of(2026, 3, 2));
+        assertThat(saved.get().postingDate()).isEqualTo(LocalDate.of(2026, 3, 2));
+    }
+
+    @Test
+    void 저장하기_직전의_처리는_업무가_끝난_뒤_대상마다_한_번_하고_실패하면_모두_되돌린다() {
+        var order = new java.util.ArrayList<String>();
+        run(command(KIM, "key", "내용"), context -> {
+            context.beforeSave("a", () -> order.add("a"));
+            context.beforeSave("b", () -> order.add("b"));
+            context.beforeSave("a", () -> order.add("두 번째 a"));
+            order.add("업무");
+            // 이력은 저장하기 직전에 남겨도 된다.
+            context.beforeSave("audit", () -> audit(context));
+        });
+        assertThat(order).containsExactly("업무", "a", "b");
+        assertThatThrownBy(() -> run(command(KIM, "other", "내용"), context -> {
+            audit(context);
+            context.beforeSave("a", () -> {
+                throw new BusinessException(ErrorCode.INVALID_STATE, "안 된다");
+            });
+        })).satisfies(is(ErrorCode.INVALID_STATE));
+        assertThat(count("financial_operations")).isEqualTo(1);
+    }
+
     @Test
     void 거래_안에서_다른_거래를_시작할_수_없다() {
         assertThatThrownBy(() -> run(command(KIM, "key", "내용"), context -> run(command(KIM, "inner", "내용"), this::audit)))
@@ -307,6 +355,16 @@ class OperationRunnerTest {
         } catch (InterruptedException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    private void awaitLockWait() {
+        for (int i = 0; i < 300; i++) {
+            if (jdbc.sql("SELECT count(*) FROM pg_locks WHERE NOT granted").query(Long.class).single() > 0) {
+                return;
+            }
+            pause(10);
+        }
+        throw new AssertionError("락을 기다리는 처리가 없다");
     }
 
     private static void pause(long millis) {

@@ -84,8 +84,8 @@ public class OperationRunner implements Operations {
     }
 
     private <T> T runOnce(OperationCommand command, ApprovalId approvalId, Class<T> resultType, OperationWork<T> work) {
-        Instant now = time.now();
-        LocalDate today = BusinessTime.dateOf(now);
+        Instant startedAt = time.now();
+        LocalDate today = BusinessTime.dateOf(startedAt);
         LocalDate occurredOn = command.occurredOn() == null ? today : command.occurredOn();
         if (occurredOn.isAfter(today)) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST, "일어나지 않은 거래는 기록할 수 없다: " + occurredOn);
@@ -99,7 +99,7 @@ public class OperationRunner implements Operations {
         int claimed = jdbc.sql("""
                 INSERT INTO idempotency_records (scope, key, payload_hash, operation_id, created_at)
                 VALUES (?, ?, ?, ?, ?) ON CONFLICT (scope, key) DO NOTHING""")
-                .params(scope, command.requestKey(), hash, id.value(), SqlTime.toSql(now)).update();
+                .params(scope, command.requestKey(), hash, id.value(), SqlTime.toSql(startedAt)).update();
         if (claimed == 0) {
             return json.readValue(previousResult(scope, command.requestKey(), hash), resultType);
         }
@@ -108,6 +108,8 @@ public class OperationRunner implements Operations {
         if (command.customerId() != null) {
             lock(command.customerId());
         }
+        // 기다리기 전에 정하면, 이미 답한 과거 시점의 기록이 뒤늦게 저장된다(R08-03).
+        Instant recordedAt = time.now();
         UUID customer = command.customerId() == null ? null : command.customerId().value();
         UUID approval = approvalId == null ? null : approvalId.value();
         jdbc.sql("""
@@ -115,13 +117,17 @@ public class OperationRunner implements Operations {
                                                   occurred_on, posting_date, recorded_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
                 .params(id.value(), scope.length() + ":" + scope + ":" + command.requestKey(), command.type().name(),
-                        customer, command.actor().id(), command.reason(), approval, occurredOn, postingDate, SqlTime.toSql(now))
+                        customer, command.actor().id(), command.reason(), approval, occurredOn, postingDate,
+                        SqlTime.toSql(recordedAt))
                 .update();
 
-        var context = new RunningOperation(id, command, approvalId, now, today, occurredOn, postingDate, jdbc, json);
+        var context = new RunningOperation(id, command, approvalId, recordedAt, today, occurredOn, postingDate, jdbc,
+                json);
         String result;
         try {
-            result = json.writeValueAsString(work.run(context));
+            T value = work.run(context);
+            context.runBeforeSave();
+            result = json.writeValueAsString(value);
         } finally {
             context.close();
         }
@@ -132,6 +138,12 @@ public class OperationRunner implements Operations {
                 .params(result, scope, command.requestKey()).update();
         // 저장한 JSON을 다시 읽어 돌려준다. 나중에 다시 요청한 쪽과 같은 값을 받고, 읽을 수 없는 결과는 저장되지 않는다.
         return json.readValue(result, resultType);
+    }
+
+    @Override
+    public void awaitInProgress(CustomerId customerId) {
+        jdbc.sql("SELECT customer_id FROM customer_locks WHERE customer_id = ? FOR SHARE")
+                .param(customerId.value()).query(UUID.class).optional();
     }
 
     private String previousResult(String scope, String key, String hash) {

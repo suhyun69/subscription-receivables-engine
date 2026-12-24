@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 import com.example.subscription.billing.application.port.BillingCommands;
 import com.example.subscription.billing.application.port.BillingCommands.PlanChangeKind;
@@ -29,7 +30,6 @@ import com.example.subscription.subscription.application.port.Subscription;
 import com.example.subscription.subscription.application.port.SubscriptionStatus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 /** 구독 변경의 미리보기, 예약, 취소, 적용(R01-04, R01-06). */
@@ -45,12 +45,11 @@ public class ChangeService implements ScheduledChanges {
     private final ChangePreviewer previewer;
     private final ChangeRules rules;
     private final SubscriptionWriter writer;
-    /** 요금제 변경을 적용할 때만 쓴다. 청구 모듈이 병합되기 전에는 빈이 없다. */
-    private final ObjectProvider<BillingCommands> billing;
+    private final BillingCommands billing;
     private final BusinessTime time;
 
     ChangeService(Operations operations, SubscriptionStore subscriptions, ChangeStore changes, ChangePreviewer previewer,
-            ChangeRules rules, SubscriptionWriter writer, ObjectProvider<BillingCommands> billing, BusinessTime time) {
+            ChangeRules rules, SubscriptionWriter writer, BillingCommands billing, BusinessTime time) {
         this.operations = operations;
         this.subscriptions = subscriptions;
         this.changes = changes;
@@ -121,10 +120,7 @@ public class ChangeService implements ScheduledChanges {
         var command = new OperationCommand(OperationType.WITHDRAW_CHANGE, requestKey, new Withdraw(changeId), actor,
                 subscription.customerId(), null, reason);
         return operations.execute(command, ScheduledChange.class, context -> {
-            ScheduledChange before = changes.get(changeId);
-            if (!before.subscriptionId().equals(id)) {
-                throw new BusinessException(ErrorCode.NOT_FOUND, "예약 변경을 찾을 수 없다");
-            }
+            ScheduledChange before = changeOf(id, changeId);
             if (!actor.has(Role.SUBSCRIPTION_OPERATOR) && !before.requestedBy().equals(actor.id())) {
                 throw new BusinessException(ErrorCode.FORBIDDEN, "직접 요청한 변경만 취소할 수 있다");
             }
@@ -133,6 +129,68 @@ public class ChangeService implements ScheduledChanges {
             audit(context, "CHANGE_WITHDRAWN", before, after);
             return after;
         });
+    }
+
+    /** 보류된 변경을 지금 적용하면 어떻게 되는가. 고객에게 다시 확인받을 내용이다(Q36). */
+    public ConfirmablePreview previewHeld(SubscriptionId id, ChangeId changeId, Actor actor) {
+        Subscription subscription = subscriptions.get(id);
+        ChangeRules.requireMayChange(actor, subscription.customerId());
+        return checkHeld(subscription, changeId);
+    }
+
+    /**
+     * 보류된 변경의 새 예상 결과를 다시 확인받고 바로 적용한다(Q36). 적용일은 원래대로라서 밀린 회차부터 바뀐 조건으로
+     * 확정된다. 확인받은 뒤 적용하기 전에 결과가 또 달라지면 다시 보류된 채로 돌려준다.
+     *
+     * @param consentRef 고객이 다시 확인한 증빙. 운영자가 요금제 변경을 처리할 때는 꼭 있어야 한다
+     */
+    public ScheduledChange reconfirm(SubscriptionId id, ChangeId changeId, String previewDigest, String reason,
+            String consentRef, String requestKey, Actor actor) {
+        confirmAgain(id, changeId, previewDigest, reason, consentRef, requestKey, actor);
+        // 여기서 멈춰도 다시 예약된 상태라서 회차를 확정하는 작업이 적용한다.
+        applyDue(id, time.today());
+        return changes.get(changeId);
+    }
+
+    @TlaAction("R01.Reconfirm")
+    private void confirmAgain(SubscriptionId id, ChangeId changeId, String previewDigest, String reason, String consentRef,
+            String requestKey, Actor actor) {
+        Subscription subscription = subscriptions.get(id);
+        ChangeRules.requireMayChange(actor, subscription.customerId());
+        ChangeRules.requireReason(reason);
+        record Reconfirm(ChangeId changeId, String previewDigest, String consentRef) {
+        }
+        var command = new OperationCommand(OperationType.RECONFIRM_CHANGE, requestKey,
+                new Reconfirm(changeId, previewDigest, consentRef), actor, subscription.customerId(), null, reason);
+        operations.execute(command, ScheduledChange.class, context -> {
+            ConfirmablePreview now = checkHeld(subscriptions.getLocked(context, id), changeId);
+            ScheduledChange before = changes.get(changeId);
+            ChangeRules.requireConsent(actor, before.request(), consentRef);
+            requireSame(now, previewDigest);
+            changes.markReconfirmed(changeId, now, consentRef);
+            ScheduledChange after = changes.get(changeId);
+            audit(context, "CHANGE_RECONFIRMED", before, after);
+            return after;
+        });
+    }
+
+    private ConfirmablePreview checkHeld(Subscription subscription, ChangeId changeId) {
+        ScheduledChange held = changeOf(subscription.id(), changeId);
+        if (held.status() != ChangeStatus.HELD) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "보류된 변경이 아니다: " + held.status());
+        }
+        if (subscription.status() != SubscriptionStatus.ACTIVE) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "이용 중인 구독이 아니라서 적용할 수 없다: " + subscription.status());
+        }
+        return previewer.forHeld(subscription, held);
+    }
+
+    private ScheduledChange changeOf(SubscriptionId id, ChangeId changeId) {
+        ScheduledChange change = changes.get(changeId);
+        if (!change.subscriptionId().equals(id)) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "예약 변경을 찾을 수 없다");
+        }
+        return change;
     }
 
     @Override
@@ -147,8 +205,8 @@ public class ChangeService implements ScheduledChanges {
                     return;
                 }
             } catch (BusinessException e) {
-                // 읽은 뒤에 취소됐으면 다음 변경으로 넘어간다.
-                if (changes.get(change.id()).status() != ChangeStatus.WITHDRAWN) {
+                // 읽은 뒤에 취소됐거나 다른 처리가 먼저 적용했으면 다음 변경으로 넘어간다.
+                if (changes.get(change.id()).status() == ChangeStatus.SCHEDULED) {
                     throw e;
                 }
             }
@@ -156,10 +214,7 @@ public class ChangeService implements ScheduledChanges {
         }
     }
 
-    /**
-     * 일시정지나 이용정지 중인 구독의 해지를 적용한다. 이용 중인 구독은 회차를 확정하는 작업이
-     * {@link #applyDue}를 부르지만, 이 구독들은 그 작업이 찾지 않는다.
-     */
+    @Override
     public void applyCancellationsWithoutBilling(int limit) {
         LocalDate today = time.today();
         for (SubscriptionId id : changes.findCancellationsWithoutBilling(today, limit)) {
@@ -187,7 +242,8 @@ public class ChangeService implements ScheduledChanges {
     private ScheduledChange apply(ScheduledChange due) {
         record Apply(ChangeId changeId) {
         }
-        var command = new OperationCommand(OperationType.APPLY_CHANGE, "apply-change:" + due.id(), new Apply(due.id()), WORKER,
+        // 두 번 적용하는 것은 락을 잡고 보는 상태가 막는다. 예약마다 정한 번호를 쓰면 보류됐던 결과가 되풀이된다.
+        var command = new OperationCommand(OperationType.APPLY_CHANGE, "apply-change:" + UUID.randomUUID(), new Apply(due.id()), WORKER,
                 subscriptions.get(due.subscriptionId()).customerId(), null, due.reason());
         return operations.execute(command, ScheduledChange.class, context -> {
             Subscription subscription = subscriptions.getLocked(context, due.subscriptionId());
@@ -231,7 +287,7 @@ public class ChangeService implements ScheduledChanges {
     private void changePlan(OperationContext context, Subscription subscription, ScheduledChange change, ChangePreview now) {
         Money difference = now.amount().minus(previewer.amountBefore(subscription, now));
         writer.changePlan(context, subscription, change, now.effectiveDate());
-        billing.getObject().recordPlanChange(context, change.id(), PlanChangeKind.NEXT_CYCLE, difference, null);
+        billing.recordPlanChange(context, change.id(), PlanChangeKind.NEXT_CYCLE, difference, null);
     }
 
     /** 예외를 던지면 저장되지 않으므로 결과로 알린다. */

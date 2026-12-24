@@ -60,6 +60,37 @@ class ChangeRaceTest extends SubscriptionTestSupport {
         }
     }
 
+    @RepeatedTest(10)
+    @TlaInvariant("R01.R01_04_AppliedOnceUnlessCancelled")
+    void R01_04_보류된_변경의_취소와_재확인이_동시에_일어나면_취소한_것은_적용되지_않는다() throws Exception {
+        SubscriptionId id = startedWithFirstCycle();
+        ScheduledChange held = heldAnchorChange(id);
+        String digest = changes.previewHeld(id, held.id(), self).digest();
+        var barrier = new CyclicBarrier(3);
+        try (var pool = Executors.newFixedThreadPool(3)) {
+            var withdrawn = CompletableFuture.supplyAsync(() -> {
+                await(barrier);
+                return withdraw(id, held);
+            }, pool);
+            var reconfirmed = CompletableFuture.runAsync(() -> {
+                await(barrier);
+                try {
+                    changes.reconfirm(id, held.id(), digest, "다시 확인", null, key(), self);
+                } catch (BusinessException e) {
+                    assertThat(e.code()).isEqualTo(ErrorCode.INVALID_STATE);
+                }
+            }, pool);
+            var worker = CompletableFuture.runAsync(() -> {
+                await(barrier);
+                changes.applyDue(id, NEXT);
+            }, pool);
+            CompletableFuture.allOf(withdrawn, reconfirmed, worker).get(20, TimeUnit.SECONDS);
+            assertThat(find(held).status()).isEqualTo(withdrawn.join() ? ChangeStatus.WITHDRAWN : ChangeStatus.APPLIED);
+            assertThat(queries.get(id).anchorDay()).isEqualTo(withdrawn.join() ? 2 : 15);
+            assertThat(count("audit_logs", "action = 'ANCHOR_DAY_CHANGED'")).isEqualTo(withdrawn.join() ? 0 : 1);
+        }
+    }
+
     /** 고객 락을 잡아 두고 두 처리를 정한 순서로 기다리게 한 뒤 놓는다. */
     private ChangeStatus race(boolean withdrawFirst) throws Exception {
         SubscriptionId id = startedWithFirstCycle();

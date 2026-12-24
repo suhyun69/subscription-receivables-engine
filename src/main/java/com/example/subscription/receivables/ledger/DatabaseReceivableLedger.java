@@ -92,12 +92,7 @@ class DatabaseReceivableLedger implements ReceivableLedger {
                 .update();
 
         context.audit(new AuditEntry("RECEIVABLE_" + kind, ENTITY, id.value(), before, after, context.postingDate()));
-        if (before.balance().positive() && after.balance().zero()) {
-            publish(context, EventType.RECEIVABLE_SETTLED, after, movement.amount());
-        } else if (seq > 1 && before.balance().zero() && after.balance().positive()) {
-            // 첫 기록은 잔액이 다시 생긴 것이 아니라 처음 생긴 것이다.
-            publish(context, EventType.RECEIVABLE_REOPENED, after, movement.amount());
-        }
+        context.beforeSave(new SettlementCheck(id), () -> announce(context, before, seq == 1));
         return saved;
     }
 
@@ -117,6 +112,18 @@ class DatabaseReceivableLedger implements ReceivableLedger {
         jdbc.sql("UPDATE receivables SET due_date = ? WHERE id = ?").params(dueDate, id.value()).update();
         context.audit(new AuditEntry("RECEIVABLE_DUE_DATE_EXTENDED", ENTITY, id.value(), before, queries.get(id),
                 context.today()));
+    }
+
+    @Override
+    public void setDisputed(OperationContext context, ReceivableId id, boolean disputed) {
+        Receivable before = queries.get(id);
+        context.requireCustomer(before.customerId());
+        if (before.disputed() == disputed) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, disputed ? "이미 이의 제기 중인 채권이다" : "이의 제기 중인 채권이 아니다");
+        }
+        jdbc.sql("UPDATE receivables SET disputed = ? WHERE id = ?").params(disputed, id.value()).update();
+        context.audit(new AuditEntry(disputed ? "RECEIVABLE_DISPUTED" : "RECEIVABLE_DISPUTE_RESOLVED", ENTITY, id.value(),
+                before, queries.get(id), context.today()));
     }
 
     private static Receivable apply(Receivable before, MovementKind kind, Money signed) {
@@ -162,6 +169,24 @@ class DatabaseReceivableLedger implements ReceivableLedger {
                 .param(movement.reverses().value()).query(Long.class).single();
         if (movement.amount().amount() > original - corrected) {
             throw new BusinessException(ErrorCode.BALANCE_CHANGED, "정정액의 누계가 원래 금액을 넘는다: " + movement.reverses());
+        }
+    }
+
+    /** 거래마다 채권 하나에 한 번만 확인한다. */
+    private record SettlementCheck(ReceivableId id) {
+    }
+
+    /**
+     * @param before 이 거래가 처음 기록하기 전의 채권
+     * @param opened 이 거래에서 처음 생긴 채권인가. 잔액이 다시 생긴 것이 아니므로 재개로 알리지 않는다
+     */
+    private void announce(OperationContext context, Receivable before, boolean opened) {
+        Receivable after = queries.get(before.id());
+        Money outstanding = opened ? after.principal() : before.balance();
+        if (outstanding.positive() && after.balance().zero()) {
+            publish(context, EventType.RECEIVABLE_SETTLED, after, outstanding);
+        } else if (!opened && before.balance().zero() && after.balance().positive()) {
+            publish(context, EventType.RECEIVABLE_REOPENED, after, after.balance());
         }
     }
 

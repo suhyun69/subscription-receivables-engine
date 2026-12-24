@@ -2,6 +2,8 @@ package com.example.subscription.finance.operation;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -30,6 +32,7 @@ final class RunningOperation implements OperationContext {
     private final LocalDate postingDate;
     private final JdbcClient jdbc;
     private final JsonMapper json;
+    private final Map<Object, Runnable> beforeSave = new LinkedHashMap<>();
 
     private boolean audited;
     private boolean closed;
@@ -130,6 +133,16 @@ final class RunningOperation implements OperationContext {
     private void deliverTo(String destination, EventId eventId) {
         jdbc.sql("INSERT INTO deliveries (event_id, destination, next_attempt_at) VALUES (?, ?, ?)")
                 .params(eventId.value(), destination, SqlTime.toSql(recordedAt)).update();
+    }
+
+    @Override
+    public void beforeSave(Object key, Runnable action) {
+        requireOpen();
+        beforeSave.putIfAbsent(key, action);
+    }
+
+    void runBeforeSave() {
+        beforeSave.values().forEach(Runnable::run);
     }
 
     boolean audited() {

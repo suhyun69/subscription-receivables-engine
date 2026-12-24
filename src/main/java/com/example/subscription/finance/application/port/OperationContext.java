@@ -25,10 +25,10 @@ public interface OperationContext {
 
     String reason();
 
-    /** 저장 시각. 한 거래의 모든 기록이 같은 값을 쓴다. */
+    /** 저장 시각. 고객 락을 잡은 뒤에 정하고, 한 거래의 모든 기록이 같은 값을 쓴다. */
     Instant recordedAt();
 
-    /** 처리하는 날(서울). */
+    /** 처리를 시작한 날(서울). 자정에 락을 기다렸으면 {@link #recordedAt}의 날짜보다 하루 앞설 수 있다. */
     LocalDate today();
 
     /** 실제로 일어난 날. */
@@ -45,4 +45,10 @@ public interface OperationContext {
 
     /** 업무 결과를 외부로 전달할 목록에 넣는다. 거래가 저장될 때만 전달된다(R06-04). */
     void publish(DomainEvent event);
+
+    /**
+     * 업무 처리가 끝난 뒤 저장하기 직전에 한 번 실행한다. 거래의 처음과 마지막을 비교할 때 쓴다.
+     * 같은 {@code key}로 여러 번 부르면 처음 것만 실행한다.
+     */
+    void beforeSave(Object key, Runnable action);
 }

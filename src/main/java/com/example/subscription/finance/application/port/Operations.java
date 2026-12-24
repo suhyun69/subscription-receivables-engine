@@ -2,6 +2,7 @@ package com.example.subscription.finance.application.port;
 
 import com.example.subscription.common.BusinessException;
 import com.example.subscription.common.ErrorCode;
+import com.example.subscription.common.id.CustomerId;
 
 /**
  * 거래 실행기. 저장된 값을 바꾸는 모든 처리는 이것을 지난다.
@@ -21,4 +22,10 @@ public interface Operations {
      * @throws BusinessException 같은 요청 번호에 내용이 다르면 {@link ErrorCode#IDEMPOTENCY_CONFLICT}
      */
     <T> T execute(OperationCommand command, Class<T> resultType, OperationWork<T> work);
+
+    /**
+     * 이 고객의 진행 중인 거래가 끝날 때까지 기다린다. 저장 시각은 고객 락을 잡은 뒤에 정하므로, 돌아온 뒤에
+     * 끝나는 거래의 저장 시각은 부른 때보다 앞서지 않는다. 저장 시각으로 과거를 조회하기 직전에 부른다(R08-03).
+     */
+    void awaitInProgress(CustomerId customerId);
 }

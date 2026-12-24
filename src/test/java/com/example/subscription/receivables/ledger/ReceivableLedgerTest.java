@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
@@ -311,6 +312,35 @@ class ReceivableLedgerTest {
         assertThat(queries.balanceAsOf(id, MAR_2, clock.instant())).isEqualTo(Money.won(9_000));
     }
 
+    /** 어제 시작해 아직 끝나지 않은 거래가 있으면, 끝난 뒤에 답한다. 먼저 답하면 다시 물었을 때 답이 바뀐다. */
+    @Test
+    @TlaInvariant("R08.R08_03_PastAnswerStable")
+    void R08_03_진행_중인_거래가_있으면_끝난_뒤에_답해서_다시_물어도_같다() throws Exception {
+        var id = scenario.opened(customer, 10_000);
+        var posted = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var posting = CompletableFuture.runAsync(() -> scenario.run(customer, null, context -> {
+                ledger.post(context, id, NewMovement.writeOff(Money.won(1_000)));
+                posted.countDown();
+                await(release);
+                return null;
+            }), pool);
+            await(posted);
+            clock.moveTo(LocalDate.of(2026, 3, 3));
+            var asked = CompletableFuture.supplyAsync(() -> queries.balanceAsOf(id, MAR_2, endOf(MAR_2)), pool);
+            awaitLockWait();
+            assertThat(asked).isNotDone();
+            // 다른 고객의 조회는 기다리지 않는다.
+            var other = scenario.opened(CustomerId.newId(), 5_000);
+            assertThat(queries.balanceAsOf(other, LocalDate.of(2026, 3, 3), clock.instant())).isEqualTo(Money.won(5_000));
+            release.countDown();
+            posting.get(10, TimeUnit.SECONDS);
+            assertThat(asked.get(10, TimeUnit.SECONDS)).isEqualTo(Money.won(9_000));
+        }
+        assertThat(queries.balanceAsOf(id, MAR_2, endOf(MAR_2))).isEqualTo(Money.won(9_000));
+    }
+
     // R04-05, R05-08
 
     /** 잘못된 설계 failisoverdue: 연체는 납부기한과 미수잔액으로만 정해진다. */
@@ -410,6 +440,53 @@ class ReceivableLedgerTest {
                 "RECEIVABLE_SETTLED:CLOSED_WRITTEN_OFF");
     }
 
+    /** 완납 채권의 감액처럼 한 거래에서 여러 번 기록할 때 중간 상태를 고객에게 알리지 않는다. */
+    @Test
+    void 한_거래에서_여러_번_기록하면_처음과_마지막만_비교해_한_번_알린다() {
+        var id = scenario.opened(customer, 10_000);
+        var partial = scenario.writeOff(customer, id, 4_000);
+        scenario.run(customer, null, context -> {
+            ledger.post(context, id, new NewMovement(MovementKind.REVERSE_WRITE_OFF, Money.won(4_000), null, null, partial.id()));
+            return ledger.post(context, id, NewMovement.writeOff(Money.won(10_000)));
+        });
+        assertThat(events()).containsExactly("RECEIVABLE_SETTLED:CLOSED_WRITTEN_OFF");
+        assertThat(lastEventAmount()).isEqualTo(6_000);
+
+        // 0원에서 시작해 0원으로 끝나면 알릴 것이 없다.
+        var original = queries.movements(id).getLast();
+        var again = scenario.run(customer, null, context -> {
+            ledger.post(context, id, new NewMovement(MovementKind.REVERSE_WRITE_OFF, Money.won(5_000), null, null, original.id()));
+            return ledger.post(context, id, NewMovement.writeOff(Money.won(5_000)));
+        });
+        assertThat(events()).hasSize(1);
+
+        scenario.run(customer, null, context -> {
+            ledger.post(context, id, new NewMovement(MovementKind.REVERSE_WRITE_OFF, Money.won(1_000), null, null, original.id()));
+            return ledger.post(context, id, new NewMovement(MovementKind.REVERSE_WRITE_OFF, Money.won(2_000), null, null, again.id()));
+        });
+        assertThat(events()).containsExactly("RECEIVABLE_SETTLED:CLOSED_WRITTEN_OFF", "RECEIVABLE_REOPENED:");
+        assertThat(lastEventAmount()).isEqualTo(3_000);
+    }
+
+    @Test
+    void 이의_제기를_표시하고_풀면_이력이_남고_금액은_그대로다() {
+        var id = scenario.opened(customer, 10_000);
+        var before = queries.get(id);
+        dispute(customer, id, true);
+        assertThat(queries.get(id)).usingRecursiveComparison().ignoringFields("disputed").isEqualTo(before);
+        assertThat(queries.get(id).disputed()).isTrue();
+        assertThatThrownBy(() -> dispute(customer, id, true)).satisfies(is(ErrorCode.INVALID_STATE));
+        assertThatThrownBy(() -> dispute(CustomerId.newId(), id, false)).isInstanceOf(IllegalStateException.class);
+        dispute(customer, id, false);
+        assertThat(queries.get(id)).isEqualTo(before);
+        assertThatThrownBy(() -> dispute(customer, id, false)).satisfies(is(ErrorCode.INVALID_STATE));
+        assertThat(jdbc.sql("""
+                SELECT action || ' ' || (before_value ->> 'disputed') || '>' || (after_value ->> 'disputed') || ' ' || actor_id
+                FROM audit_logs WHERE action LIKE 'RECEIVABLE_DISPUTE%' ORDER BY ctid""").query(String.class).list())
+                .containsExactly("RECEIVABLE_DISPUTED false>true kim", "RECEIVABLE_DISPUTE_RESOLVED true>false kim");
+        assertThat(queries.movements(id)).hasSize(1);
+    }
+
     @Test
     void 잠그지_않은_고객의_채권은_바꿀_수_없다() {
         var id = scenario.opened(customer, 10_000);
@@ -475,6 +552,18 @@ class ReceivableLedgerTest {
         assertThat(saved.balance().amount()).isEqualTo(p - a - w);
     }
 
+    private void dispute(CustomerId locked, ReceivableId id, boolean disputed) {
+        scenario.run(locked, null, context -> {
+            ledger.setDisputed(context, id, disputed);
+            return null;
+        });
+    }
+
+    private long lastEventAmount() {
+        return jdbc.sql("SELECT (payload ->> 'amountMinor')::bigint FROM outbox_events WHERE type LIKE 'RECEIVABLE_%' ORDER BY ctid DESC LIMIT 1")
+                .query(Long.class).single();
+    }
+
     private List<String> events() {
         return jdbc.sql("""
                 SELECT type || ':' || coalesce(payload ->> 'closureReason', '') FROM outbox_events
@@ -483,6 +572,32 @@ class ReceivableLedgerTest {
 
     private static Instant endOf(LocalDate date) {
         return date.atTime(LocalTime.MAX).atZone(BusinessTime.ZONE).toInstant();
+    }
+
+    private void awaitLockWait() {
+        for (int i = 0; i < 300; i++) {
+            if (jdbc.sql("SELECT count(*) FROM pg_locks WHERE NOT granted").query(Long.class).single() > 0) {
+                return;
+            }
+            pause(10);
+        }
+        throw new AssertionError("락을 기다리는 처리가 없다");
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertThat(latch.await(4, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void pause(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private interface Task<T> {

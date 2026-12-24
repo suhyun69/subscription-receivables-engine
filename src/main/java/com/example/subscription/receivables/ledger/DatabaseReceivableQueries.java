@@ -22,6 +22,7 @@ import com.example.subscription.common.id.OperationId;
 import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.common.id.SubscriptionId;
 import com.example.subscription.common.tla.TlaVariable;
+import com.example.subscription.finance.application.port.Operations;
 import com.example.subscription.receivables.application.port.Movement;
 import com.example.subscription.receivables.application.port.MovementKind;
 import com.example.subscription.receivables.application.port.Receivable;
@@ -33,9 +34,11 @@ import org.springframework.stereotype.Component;
 class DatabaseReceivableQueries implements ReceivableQueries {
 
     private final JdbcClient jdbc;
+    private final Operations operations;
 
-    DatabaseReceivableQueries(JdbcClient jdbc) {
+    DatabaseReceivableQueries(JdbcClient jdbc, Operations operations) {
         this.jdbc = jdbc;
+        this.operations = operations;
     }
 
     @Override
@@ -87,7 +90,7 @@ class DatabaseReceivableQueries implements ReceivableQueries {
     }
 
     Breakdown breakdownAsOf(ReceivableId id, LocalDate asOf, Instant knownAt) {
-        get(id);
+        operations.awaitInProgress(get(id).customerId());
         // 드라이버는 나노초를 반올림한다. 그날의 끝이 다음 날 0시가 되지 않게 버린다.
         var known = SqlTime.toSql(knownAt.truncatedTo(ChronoUnit.MICROS));
         return jdbc.sql("""
@@ -102,6 +105,13 @@ class DatabaseReceivableQueries implements ReceivableQueries {
                 .query((row, n) -> new Breakdown(money(row, "original"), money(row, "added"), money(row, "reduced"),
                         money(row, "allocated"), money(row, "written_off"), money(row, "balance")))
                 .single();
+    }
+
+    /** {@link #breakdownAsOf}가 더하는 기록. */
+    List<Movement> movementsAsOf(ReceivableId id, LocalDate asOf, Instant knownAt) {
+        operations.awaitInProgress(get(id).customerId());
+        return movements(id).stream()
+                .filter(movement -> !movement.postingDate().isAfter(asOf) && !movement.recordedAt().isAfter(knownAt)).toList();
     }
 
     private List<Receivable> find(String condition, Object param) {

@@ -110,6 +110,25 @@ class BillingControllerTest {
                 .query(String.class).single()).isEqualTo("고객 요청");
     }
 
+    /** 잘못된 설계 latecollect: 납부기한 뒤로 옮겨, 결제를 시도하기도 전에 연체가 된다. */
+    @Test
+    @TlaInvariant("R02.R02_03_CollectByDue")
+    void R02_03_예정일은_납부기한_당일까지만_옮긴다() throws Exception {
+        BillingCycle planned = planNext("p1");
+        move(planned, "2026-03-10", "m1").andExpect(status().isBadRequest());
+        move(planned, "2026-03-09", "m2").andExpect(status().isOk());
+        move(queries.cycle(planned.id()), "2026-03-02", "m3").andExpect(status().isOk());
+
+        BillingCycle issued = finalizedCycle();
+        ReceivableId receivable = data.receivable(issued.id(), Money.won(10_000));
+        move(issued, "2026-03-10", "m4").andExpect(status().isBadRequest());
+        assertThat(queries.cycle(issued.id())).isEqualTo(issued);
+        // 추가 청구로 기한이 늦춰졌으면 채권의 기한까지다(Q33).
+        jdbc.sql("UPDATE receivables SET due_date = '2026-03-20' WHERE id = ?").param(receivable.value()).update();
+        move(issued, "2026-03-21", "m5").andExpect(status().isBadRequest());
+        move(issued, "2026-03-20", "m6").andExpect(status().isOk());
+    }
+
     @Test
     void 예정일은_권한이_있고_버전이_같고_지나지_않은_날일_때만_옮긴다() throws Exception {
         BillingCycle cycle = planNext("p1");
