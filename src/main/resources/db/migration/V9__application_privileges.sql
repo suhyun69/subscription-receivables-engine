@@ -25,7 +25,7 @@ GRANT UPDATE (due_date, disputed, principal, allocated, written_off, balance, la
 GRANT UPDATE (customer_id, returned, allocated, reserved, last_seq) ON receipts TO ${app_role};
 
 GRANT UPDATE (status) ON payment_methods TO ${app_role};
-GRANT UPDATE (next_attempt_on, attempts_sent, status, stop_reason) ON collection_cases TO ${app_role};
+GRANT UPDATE (initial_collection_date, next_attempt_on, attempts_sent, status, stop_reason) ON collection_cases TO ${app_role};
 GRANT UPDATE (status, failure_class, provider_txn_id, receipt_id, dispatched_at, resolved_at)
     ON payment_attempts TO ${app_role};
 GRANT UPDATE (status, provider_txn_id, dispatched_at, resolved_at, failure_reason) ON refunds TO ${app_role};

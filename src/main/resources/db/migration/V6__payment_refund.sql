@@ -15,9 +15,9 @@ CREATE TABLE collection_cases (
     receivable_id           uuid PRIMARY KEY REFERENCES receivables,
     customer_id             uuid NOT NULL,
     dunning_policy_id       uuid NOT NULL REFERENCES policy_versions,
-    initial_collection_date date NOT NULL,
+    initial_collection_date date NOT NULL,  -- 재시도 간격을 세는 기준일. 끝난 회수를 다시 시작하면 바뀐다(Q34)
     next_attempt_on         date,
-    attempts_sent           int  NOT NULL DEFAULT 0 CHECK (attempts_sent >= 0),
+    attempts_sent           int  NOT NULL DEFAULT 0 CHECK (attempts_sent >= 0),  -- 다시 시작해도 0으로 돌아가지 않는다
     max_attempts            int  NOT NULL CHECK (max_attempts > 0),  -- 첫 결제 + 재시도
     status                  text NOT NULL CHECK (status IN
         ('SCHEDULED', 'IN_FLIGHT', 'VERIFYING', 'WAITING_RETRY', 'NEEDS_METHOD', 'EXHAUSTED', 'STOPPED', 'CLOSED')),

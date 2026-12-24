@@ -225,6 +225,16 @@ class SchemaConstraintTest {
     }
 
     @Test
+    void 끝난_회수를_다시_시작해도_보낸_횟수는_한도를_넘지_않는다() throws SQLException {
+        run("UPDATE collection_cases SET status = 'CLOSED', attempts_sent = 3 WHERE receivable_id = '%s'", RECEIVABLE);
+        run("UPDATE collection_cases SET status = 'SCHEDULED', initial_collection_date = '2026-03-20',"
+                + " next_attempt_on = '2026-03-20' WHERE receivable_id = '%s'", RECEIVABLE);
+        run("UPDATE collection_cases SET attempts_sent = attempts_sent + 1 WHERE receivable_id = '%s'", RECEIVABLE);
+        rejects("ck_retry_limit", () -> run(
+                "UPDATE collection_cases SET attempts_sent = attempts_sent + 1 WHERE receivable_id = '%s'", RECEIVABLE));
+    }
+
+    @Test
     void 원장의_순번과_발생_기록은_하나씩이다() throws SQLException {
         rejects("uq_ar_seq", () -> movement(id(30), 1, "WRITE_OFF", -1, 9999, "NULL", "NULL", "NULL", "2026-03-02"));
         rejects("uq_ar_line", () -> movement(id(30), 2, "ORIGIN", 1, 10001, "'" + INVOICE + "'", "NULL", "NULL", "2026-03-02"));

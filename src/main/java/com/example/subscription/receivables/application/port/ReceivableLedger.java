@@ -26,6 +26,9 @@ public interface ReceivableLedger {
      */
     Movement post(OperationContext context, ReceivableId id, NewMovement movement);
 
-    /** 이미 기한이 지난 회차에 추가 청구할 때 납부기한을 늦춘다(Q12). 앞당길 수는 없다. */
+    /**
+     * 이미 기한이 지난 회차에 추가 청구할 때 납부기한을 늦춘다(Q12). 앞당길 수는 없다. 미수잔액이 남아 있으면
+     * {@link ErrorCode#INVALID_STATE}로 거부하므로(Q33) 추가 청구를 기록하기 전에 부른다.
+     */
     void extendDueDate(OperationContext context, ReceivableId id, LocalDate dueDate);
 }
