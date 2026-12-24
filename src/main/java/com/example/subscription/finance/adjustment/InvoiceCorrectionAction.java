@@ -20,13 +20,11 @@ import com.example.subscription.finance.application.ReceivableEvents;
 import com.example.subscription.finance.application.port.ApprovalType;
 import com.example.subscription.finance.application.port.OperationContext;
 import com.example.subscription.finance.application.port.Settlement;
-import com.example.subscription.payment.application.port.CollectionSchedule;
 import com.example.subscription.receivables.application.port.MovementKind;
 import com.example.subscription.receivables.application.port.NewMovement;
 import com.example.subscription.receivables.application.port.Receivable;
 import com.example.subscription.receivables.application.port.ReceivableLedger;
 import com.example.subscription.receivables.application.port.ReceivableQueries;
-import com.example.subscription.subscription.application.port.SubscriptionQueries;
 import org.springframework.stereotype.Component;
 
 /**
@@ -65,20 +63,17 @@ class InvoiceCorrectionAction implements AdjustmentAction<InvoiceCorrectionActio
     private final ReceivableLedger ledger;
     private final ExcessRelease excess;
     private final Settlement settlement;
-    private final SubscriptionQueries subscriptions;
-    private final CollectionSchedule schedule;
+    private final AdditionalCharge charges;
 
     InvoiceCorrectionAction(BillingQueries invoices, BillingCommands billing, ReceivableQueries receivables,
-            ReceivableLedger ledger, ExcessRelease excess, Settlement settlement, SubscriptionQueries subscriptions,
-            CollectionSchedule schedule) {
+            ReceivableLedger ledger, ExcessRelease excess, Settlement settlement, AdditionalCharge charges) {
         this.invoices = invoices;
         this.billing = billing;
         this.receivables = receivables;
         this.ledger = ledger;
         this.excess = excess;
         this.settlement = settlement;
-        this.subscriptions = subscriptions;
-        this.schedule = schedule;
+        this.charges = charges;
     }
 
     @Override
@@ -122,7 +117,8 @@ class InvoiceCorrectionAction implements AdjustmentAction<InvoiceCorrectionActio
         }
         var voided = AdjustmentEffect.reducePrincipal(receivableOf(proposal.invoiceId()), Money.ZERO);
         Replacement replacement = proposal.replacement();
-        return replacement == null ? voided : voided.thenReissue(replacement.total(), replacement.reallocate());
+        return replacement == null ? voided
+                : voided.thenReissue(replacement.total(), replacement.reallocate(), replacement.dueDate());
     }
 
     @Override
@@ -141,7 +137,7 @@ class InvoiceCorrectionAction implements AdjustmentAction<InvoiceCorrectionActio
         }
         Receivable after = receivables.get(before.id());
         if (proposal.replacement() != null && after.balance().positive()) {
-            collectAgain(context, after);
+            charges.collectAgain(context, after);
         }
         if (before.balance().positive()) {
             settlement.restoreIfCleared(context, before.subscriptionId());
@@ -149,13 +145,6 @@ class InvoiceCorrectionAction implements AdjustmentAction<InvoiceCorrectionActio
         Adjustment adjustment = !proposal.voiding() ? Adjustment.REISSUE
                 : proposal.replacement() == null ? Adjustment.VOID : Adjustment.VOID_AND_REISSUE;
         ReceivableEvents.adjusted(context, adjustment, before, after);
-    }
-
-    /** 재발행한 날에 남은 횟수 안에서 자동결제를 다시 예약한다(Q37). 회수 정책은 그 회차를 확정한 계약의 것이다. */
-    private void collectAgain(OperationContext context, Receivable receivable) {
-        LocalDate serviceStart = invoices.cycle(receivable.cycleId()).plan().period().start();
-        schedule.reopen(context, receivable.id(), receivable.customerId(),
-                subscriptions.termOn(receivable.subscriptionId(), serviceStart).dunningPolicyId(), context.today());
     }
 
     @TlaAction("R03.Void")

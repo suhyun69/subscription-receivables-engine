@@ -12,8 +12,10 @@ import com.example.subscription.common.id.MovementId;
 import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.common.security.Actor;
 import com.example.subscription.common.security.Role;
+import com.example.subscription.finance.adjustment.AddChargeAction.Charge;
 import com.example.subscription.finance.adjustment.CreditAction.Credit;
 import com.example.subscription.finance.adjustment.InvoiceCorrectionAction.InvoiceCorrection;
+import com.example.subscription.finance.adjustment.ReverseCreditAction.CreditReversal;
 import com.example.subscription.finance.adjustment.ReverseWriteOffAction.WriteOffReversal;
 import com.example.subscription.finance.adjustment.WriteOffAction.WriteOff;
 import com.example.subscription.finance.application.port.Approval;
@@ -46,6 +48,14 @@ class AdjustmentRequests {
 
     Approval credit(ReceivableId id, Money amount, String reason, String requestKey, Actor actor) {
         return request(ApprovalType.CREDIT, id, new Credit(id, amount), reason, requestKey, actor);
+    }
+
+    Approval reverseCredit(ReceivableId id, MovementId credit, Money amount, String reason, String requestKey, Actor actor) {
+        return request(ApprovalType.REVERSE_CREDIT, id, new CreditReversal(id, credit, amount), reason, requestKey, actor);
+    }
+
+    Approval addCharge(ReceivableId id, Money amount, String reason, String requestKey, Actor actor) {
+        return request(ApprovalType.ADD_CHARGE, id, new Charge(id, amount), reason, requestKey, actor);
     }
 
     Approval writeOff(ReceivableId id, Money amount, String reason, String requestKey, Actor actor) {

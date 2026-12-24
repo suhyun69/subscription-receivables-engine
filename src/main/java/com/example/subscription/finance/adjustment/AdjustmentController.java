@@ -70,6 +70,24 @@ class AdjustmentController {
         return requests.credit(new ReceivableId(id), Money.won(body.amount()), body.reason(), key, currentActor.get());
     }
 
+    /**
+     * 잘못한 감액의 정정(Q41).
+     *
+     * @param creditId 원장에 있는 감액 거래의 번호
+     */
+    @PostMapping("/receivables/{id}/adjustments/{creditId}/reversals")
+    Approval reverseCredit(@PathVariable UUID id, @PathVariable UUID creditId, @RequestHeader(REQUEST_KEY) String key,
+            @Valid @RequestBody Amount body) {
+        return requests.reverseCredit(new ReceivableId(id), new MovementId(creditId), Money.won(body.amount()),
+                body.reason(), key, currentActor.get());
+    }
+
+    /** 운영자의 추가 청구(Q41). */
+    @PostMapping("/receivables/{id}/charges")
+    Approval addCharge(@PathVariable UUID id, @RequestHeader(REQUEST_KEY) String key, @Valid @RequestBody Amount body) {
+        return requests.addCharge(new ReceivableId(id), Money.won(body.amount()), body.reason(), key, currentActor.get());
+    }
+
     @PostMapping("/receivables/{id}/writeoffs")
     Approval writeOff(@PathVariable UUID id, @RequestHeader(REQUEST_KEY) String key, @Valid @RequestBody Amount body) {
         return requests.writeOff(new ReceivableId(id), Money.won(body.amount()), body.reason(), key, currentActor.get());
@@ -98,7 +116,7 @@ class AdjustmentController {
                 body.reason(), key, currentActor.get());
     }
 
-    /** 승인하기 전에 확인하는 예상 결과. 되돌리는 상각, 푸는 충당, 전후 금액이다. */
+    /** 승인하기 전에 확인하는 예상 결과. 되돌리는 상각, 푸는 충당, 전후 금액, 납부기한이다. */
     @GetMapping("/approvals/{id}/effect")
     AdjustmentEffect effect(@PathVariable UUID id) {
         return requests.effect(new ApprovalId(id), currentActor.get());
