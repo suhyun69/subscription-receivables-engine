@@ -43,8 +43,8 @@ public interface ReceiptQueries {
     PostingDates datesOf(AllocationId id);
 
     /**
-     * 이 금액을 충당할 수 있는 첫 날(Q54). 그날부터 오늘까지 모든 날의 미충당액이 충당액 이상이다. 처음부터 그랬으면
+     * 이 금액을 충당하거나 반환할 수 있는 첫 날(Q54, Q59). 그날부터 오늘까지 모든 날의 미충당액이 이 금액 이상이다. 처음부터 그랬으면
      * 입금일이다. 환불하려고 묶은 금액은 아직 미충당이므로 빼지 않는다.
      */
-    LocalDate allocatableFrom(ReceiptId id, Money amount, LocalDate today);
+    LocalDate unallocatedSince(ReceiptId id, Money amount, LocalDate today);
 }

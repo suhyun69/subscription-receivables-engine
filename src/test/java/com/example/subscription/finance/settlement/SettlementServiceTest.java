@@ -413,7 +413,7 @@ class SettlementServiceTest extends SettlementFixture {
 
     /** R08_bad_cashignored의 순서: 충당을 풀어 다른 채권에 다시 충당한다. 푼 날 전에는 쓸 수 없던 돈이다. */
     @Test
-    @TlaInvariant("R08.R08_05_AllocationKeepsPast")
+    @TlaInvariant("R08.R08_05_PastUnallocatedNeverBelowZero")
     void R08_05_충당을_풀어_다른_채권에_충당하면_푼_날에_귀속해_과거의_미충당액이_0보다_작아지지_않는다() {
         ReceivableId wrong = scenario.opened(customer, 10_000);
         ReceivableId right = scenario.opened(customer, 10_000);

@@ -84,6 +84,26 @@ class ForcedReturnTest extends RefundFixture {
                 .query(String.class).single()).isEqualTo("2026-03-05");
     }
 
+    /** R08_bad_returnasis의 순서: 충당을 푼 뒤에, 충당돼 있던 때 일어난 차지백이 온다. */
+    @Test
+    @TlaInvariant("R08.R08_05_PastUnallocatedNeverBelowZero")
+    void R08_05_충당에_묶였던_때_일어난_차지백은_푼_날에_귀속하고_실제로_일어난_시각을_남긴다() {
+        ReceivableId receivable = scenario.opened(customer, 10_000);
+        ReceiptId receipt = paid("pg-1", 10_000, receivable);
+        clock.moveTo(LocalDate.of(2026, 3, 10));
+        scenario.run(customer, null, context -> settlement.reverseAllocation(context, receipts.allocationsOf(receipt).getFirst().id(),
+                Money.won(10_000), "잘못 충당"));
+        clock.moveTo(LocalDate.of(2026, 3, 11));
+        chargeback("pg-1", "cb-1", 10_000);
+
+        assertThat(jdbc.sql("SELECT kind || ' ' || posting_date FROM receipt_movements WHERE receipt_id = ? ORDER BY seq")
+                .param(receipt.value()).query(String.class).list())
+                .containsExactly("RECEIVE 2026-03-02", "ALLOCATE 2026-03-02", "UNALLOCATE 2026-03-10", "RETURN 2026-03-10");
+        assertThat(jdbc.sql("SELECT (occurred_at AT TIME ZONE 'Asia/Seoul')::date::text FROM receipt_returns")
+                .query(String.class).single()).isEqualTo("2026-03-02");
+        assertReceipt(receipt, 10_000, 0, 0);
+    }
+
     @Test
     @TlaInvariant("R07.R07_04_ReturnedNotAllocated")
     void R07_04_미충당에서_먼저_빼고_모자란_만큼만_최근_충당부터_푼다() {

@@ -156,6 +156,15 @@ class ReceiptLedgerService implements ReceiptLedger {
         return new PostingDates(later(context.occurredOn(), allocated), later(context.postingDate(), allocated));
     }
 
+    /**
+     * 실제로 일어난 날이되, 그날 충당에 묶여 있던 돈이면 푼 날부터다(Q59). 실제로 일어난 시각은 반환 기록에 남는다.
+     * 이 반환을 기록하기 전에 부른다.
+     */
+    private PostingDates returnDates(OperationContext context, ReceiptId id, Money amount) {
+        LocalDate unallocated = receipts.unallocatedSince(id, amount, context.today());
+        return new PostingDates(later(context.occurredOn(), unallocated), later(context.postingDate(), unallocated));
+    }
+
     private static LocalDate later(LocalDate one, LocalDate other) {
         return one.isAfter(other) ? one : other;
     }
@@ -236,7 +245,7 @@ class ReceiptLedgerService implements ReceiptLedger {
         }
         Receipt after = with(before, before.returned().plus(amount), before.allocated(), reserved);
         receipts.saveBalance(context, before, after, MovementKind.RETURN, new MovementSource(null, returnId, confirmed.refundId()),
-                PostingDates.of(context));
+                returnDates(context, id, amount));
         audit(context, "RECEIPT_RETURNED", before, after);
         context.publish(new DomainEvent(EventType.RECEIPT_RETURNED, id.value(),
                 Map.of("amountMinor", amount.amount(), "currency", "KRW", "kind", confirmed.kind().name())));

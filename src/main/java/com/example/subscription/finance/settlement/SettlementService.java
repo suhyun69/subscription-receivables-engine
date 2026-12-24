@@ -189,7 +189,7 @@ class SettlementService implements Settlement {
         // 두 원장의 귀속일이 같아야 한다. 결제를 늦게 확인했거나 나중에 충당해도 돈이 들어온 날부터 보고, 다른
         // 채권에서 푼 돈이면 푼 날부터 본다(Q50, Q53, Q54).
         PostingDates dates = receivableLedger.allocationDates(context, receivable.id(), amount,
-                receipts.allocatableFrom(id, amount, context.today()));
+                receipts.unallocatedSince(id, amount, context.today()));
         AllocationId allocation = receiptLedger.allocate(context, id, receivable.id(), amount, reason, dates);
         receivableLedger.post(context, receivable.id(), NewMovement.allocated(amount, allocation, dates));
         restoreIfCleared(context, receivable.subscriptionId());

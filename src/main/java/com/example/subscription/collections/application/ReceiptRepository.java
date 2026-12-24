@@ -111,7 +111,7 @@ class ReceiptRepository implements ReceiptQueries {
     }
 
     @Override
-    public LocalDate allocatableFrom(ReceiptId id, Money amount, LocalDate today) {
+    public LocalDate unallocatedSince(ReceiptId id, Money amount, LocalDate today) {
         record Change(LocalDate postingDate, LocalDate occurredOn, String kind, Money amount) {
         }
         // 변동의 부호는 묶인 금액을 뺀 기준이다. 미충당액은 반환 기록의 금액으로 구한다.

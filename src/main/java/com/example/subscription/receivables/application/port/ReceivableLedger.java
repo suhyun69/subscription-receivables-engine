@@ -33,7 +33,7 @@ public interface ReceivableLedger {
      * 첫 날이다. 그래서 충당한 뒤에도 과거 어느 날의 잔액이 0보다 작아지지 않는다. 그런 날이 없으면 오늘이고, 정한 날이
      * 마감됐으면 다음 열린 날짜에 넣는다. 명세의 {@code R08.AllocDay}다.
      *
-     * @param from 수납 쪽에서 충당할 수 있는 첫 날. {@code ReceiptQueries.allocatableFrom}으로 구한다
+     * @param from 수납 쪽에서 충당할 수 있는 첫 날. {@code ReceiptQueries.unallocatedSince}로 구한다
      */
     PostingDates allocationDates(OperationContext context, ReceivableId id, Money amount, LocalDate from);
 

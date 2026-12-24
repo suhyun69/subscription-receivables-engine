@@ -15,6 +15,7 @@ CONSTANTS Part, Ops, MaxDay,
           \* "beforeorigin": 충당을 채권이 생기기 전인 입금일에 넣는다
           \* "originonly":   충당의 귀속일을 정할 때 추가 청구일은 보지 않는다
           \* "cashignored":  충당의 귀속일을 정할 때 채권만 보고 수납의 미충당액은 보지 않는다
+          \* "returnasis":   수납의 미충당액을 보지 않고 반환을 실제로 일어난 날에 넣는다
           \* "cancelbefore": 충당 취소를 원래 충당보다 앞선 날에 넣는다
           \* "oldkeyonly":   채권이 새로 만들어졌으면 사라진 결제를 등록하지 않는다
           \* "unregistered": 사라진 결제를 수납으로 등록하지 않고 대조를 끝낸다
@@ -56,7 +57,7 @@ Read(o) == /\ Racy /\ o \notin done /\ seen[o] = <<-1, -1>>
            /\ seen' = [seen EXCEPT ![o] = <<bal, used>>] /\ UNCHANGED <<day, closed, rows, bal, used, done>>
 \* occ는 외부에서 실제로 일어난 날이다. 마감됐으면 다음 열린 날짜에 넣는다.
 \* 충당은 입금일부터, 그 뒤 어느 날의 잔액도 0보다 작아지지 않는 가장 이른 날에 넣는다(Q50, Q53).
-\* 잔액은 채권의 미수와 수납의 미충당액을 모두 본다(Q54). 충당 취소는 원래 충당보다 앞설 수 없다(Q55). 채권의 청구액을 고치는 거래는 처리한 날에 넣는다
+\* 잔액은 채권의 미수와 수납의 미충당액을 모두 본다(Q54). 반환도 미충당액을 같은 방법으로 본다(Q59). 충당 취소는 원래 충당보다 앞설 수 없다(Q55). 채권의 청구액을 고치는 거래는 처리한 날에 넣는다
 AsOf(a) == Sum({k \in Idx : rows[k].post <= a})
 CashAsOf(a) == Got - Used({k \in Idx : rows[k].post <= a})
 PostOf(o) == LET k == CHOOSE x \in Idx : rows[x].type = o IN rows[k].post
@@ -70,7 +71,8 @@ Post(o, occ) ==
   /\ LET b == IF Design = "stalecheck" THEN seen[o][1] ELSE Sum(Idx)
          u == IF Design = "stalecheck" THEN seen[o][2] ELSE used
          due == IF o = "back1" /\ Design # "cancelbefore" THEN Max(occ, PostOf("alloc1"))
-                ELSE IF o \notin Allocs \cup {"other"} \/ Design = "beforeorigin" THEN occ
+                ELSE IF o \notin Allocs \cup {"other", "return"} \/ Design = "beforeorigin"
+                        \/ (o = "return" /\ Design = "returnasis") THEN occ
                 ELSE IF Design = "originonly" THEN Max(occ, OriginDay)
                 ELSE AllocDay(o, occ)
          post == IF due > closed \/ Design = "postoriginal" THEN due ELSE closed + 1
@@ -124,10 +126,7 @@ R08_04_ClosedPeriodFrozen ==
        {i \in 1..Len(rows') : rows'[i].post = a} = {i \in Idx : rows[i].post = a}]_vars
 R08_05_NoAllocationBeforeOrigin == \A k \in Idx : rows[k].type \in Allocs => rows[k].post >= OriginDay
 R08_05_PastNeverBelowZero == \A a \in 1..MaxDay : AsOf(a) >= 0
-\* 충당한 기록이 들어간 날부터는 채권의 미수도 수납의 미충당액도 0보다 작지 않다
-R08_05_AllocationKeepsPast ==
-  [][LET n == Len(rows') IN n > Len(rows) /\ rows'[n].type \in Allocs \cup {"other"} =>
-       \A a \in rows'[n].post..MaxDay : AsOf(a)' >= 0 /\ CashAsOf(a)' >= 0]_vars
+R08_05_PastUnallocatedNeverBelowZero == \A a \in 1..MaxDay : CashAsOf(a) >= 0
 R08_05_CancelNotBeforeAllocation == "back1" \in done => PostOf("back1") >= PostOf("alloc1")
 R08_05_NeverBelowZero == Sum(Idx) >= 0 /\ used <= Got
 R08_06_NoSendBeforeCheck == ~sentUnchecked
