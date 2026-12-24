@@ -91,6 +91,20 @@ class ReceiptControllerTest {
         assertThat(jdbc.sql("SELECT count(*) FROM receipts").query(Long.class).single()).isZero();
     }
 
+    @Test
+    void 취소되지_않은_수납이나_없는_수납을_지정하거나_사유가_없으면_다시_등록하지_않는다() throws Exception {
+        String original = id(register("k1", "txn", 3_000));
+        assertThat(original).isNotNull();
+        String again = body("txn", 3_000).replace("{", "{\"replacesReceiptId\": \"%s\", \"reason\": \"고객 정정\", ");
+        post(OPERATOR, "k2", again.formatted(original)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INVALID_STATE"));
+        post(OPERATOR, "k3", again.formatted(UUID.randomUUID())).andExpect(status().isNotFound());
+        post(OPERATOR, "k4", again.formatted(original).replace("고객 정정", " ")).andExpect(status().isBadRequest());
+        mvc.perform(get("/admin/receipts/{id}", original).with(OPERATOR)).andExpect(jsonPath("$.cancelled").value(false))
+                .andExpect(jsonPath("$.replaces").isEmpty());
+        assertThat(jdbc.sql("SELECT count(*) FROM receipts").query(Long.class).single()).isEqualTo(1);
+    }
+
     private ResultActions register(String key, String transaction, long amount) throws Exception {
         return post(OPERATOR, key, body(transaction, amount));
     }

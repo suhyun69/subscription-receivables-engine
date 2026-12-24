@@ -187,15 +187,20 @@ public class RefundProcessor {
         }
         run(OperationType.RESOLVE_REFUND, "refund-rejected:" + refund.id(), refund, new Rejection(refund.id()), null,
                 Refund.class, context -> {
-                    Refund before = refunds.get(refund.id());
-                    if (!before.status().unresolved()) {
+                    if (!refunds.get(refund.id()).status().unresolved()) {
                         throw changed();
                     }
-                    ledger.releaseRefund(context, before.receiptId(), before.id(), before.amount());
-                    refunds.failed(before.id(), declined.failure() + ": " + declined.message(), context.recordedAt());
-                    publish(context, EventType.REFUND_FAILED, before);
-                    return audited(context, "REFUND_FAILED", before);
+                    return fail(context, refund.id(), declined.failure() + ": " + declined.message());
                 });
+    }
+
+    /** 돌려주지 못했고 앞으로도 나가지 않을 환불의 금액을 푼다. 결과가 확정되지 않은 환불에만 부른다. */
+    Refund fail(OperationContext context, RefundId id, String reason) {
+        Refund before = refunds.get(id);
+        ledger.releaseRefund(context, before.receiptId(), id, before.amount());
+        refunds.failed(id, reason, context.recordedAt());
+        publish(context, EventType.REFUND_FAILED, before);
+        return audited(context, "REFUND_FAILED", before);
     }
 
     private record Confirmation(RefundId refundId, String txnId, Money amount) {
@@ -210,7 +215,7 @@ public class RefundProcessor {
         var content = new Confirmation(refund.id(), succeeded.txnId(), succeeded.amount());
         try {
             run(OperationType.RESOLVE_REFUND, "refund-confirmed:" + refund.id() + ":" + succeeded.txnId(), refund, content,
-                    BusinessTime.dateOf(succeeded.occurredAt()), Refund.class, context -> confirm(context, refund.id(), succeeded));
+                    BusinessTime.dateOf(succeeded.occurredAt()), Refund.class, context -> confirm(context, refund.id(), succeeded, null));
         } catch (BusinessException e) {
             if (e.code() != ErrorCode.INVALID_STATE) {
                 throw e;
@@ -222,7 +227,12 @@ public class RefundProcessor {
         }
     }
 
-    private Refund confirm(OperationContext context, RefundId id, Result.Succeeded succeeded) {
+    /**
+     * 돈이 나갔음을 확인한 환불을 확정한다. 담당자가 송금한 환불도 같은 규칙을 따른다.
+     *
+     * @param proofRef 담당자가 송금한 환불의 증빙. 결제사로 환불했으면 {@code null}
+     */
+    Refund confirm(OperationContext context, RefundId id, Result.Succeeded succeeded, String proofRef) {
         Refund before = refunds.get(id);
         if (before.status() == RefundStatus.SUCCEEDED) {
             throw new BusinessException(ErrorCode.INVALID_STATE, "이미 다른 거래로 끝난 환불이다");
@@ -232,29 +242,41 @@ public class RefundProcessor {
                     succeeded.amount().minus(before.amount()), "요청한 금액과 환불된 금액이 다르다");
         }
         if (before.status() == RefundStatus.FAILED) {
-            // 실패로 확정해 금액을 풀었는데 돈이 나갔다. 풀린 돈이 남아 있을 때만 다시 묶어 반영한다.
-            if (receipts.get(before.receiptId()).available().compareTo(before.amount()) < 0) {
-                return difference(context, before, succeeded, DifferenceCategory.MISSING, before.amount(),
-                        "실패로 확정한 환불이 성공했는데 풀린 금액을 이미 썼다");
+            if (!reserveAgain(context, before, succeeded)) {
+                return before;
             }
-            ledger.reserveRefund(context, before.receiptId(), id, before.amount());
-            difference(context, before, succeeded, DifferenceCategory.TIMING_DIFFERENCE, null,
-                    "실패로 확정한 환불이 나중에 성공했다");
         }
         if (!ledger.confirmReturn(context, before.receiptId(), new Return(ReturnKind.REFUND, before.amount(),
-                before.provider(), succeeded.txnId(), id, succeeded.occurredAt()))) {
+                receipts.get(before.receiptId()).source(), succeeded.txnId(), id, succeeded.occurredAt()))) {
             throw new BusinessException(ErrorCode.INVALID_STATE, "이미 반영된 반환 거래다");
         }
-        refunds.succeeded(id, succeeded.txnId(), context.recordedAt());
+        refunds.succeeded(id, succeeded.txnId(), proofRef, context.recordedAt());
         publish(context, EventType.REFUND_SUCCEEDED, before);
         return audited(context, "REFUND_SUCCEEDED", before);
+    }
+
+    /**
+     * 실패로 확정해 금액을 풀었는데 돈이 나갔다. 풀린 돈이 남아 있을 때만 다시 묶고, 어느 쪽이든 차이 건을 남긴다(Q51).
+     *
+     * @return 다시 묶었으면 참. 이미 썼으면 금액을 바꾸지 않고 거짓
+     */
+    @TlaAction("R07.RefundSucceedsLate")
+    private boolean reserveAgain(OperationContext context, Refund failed, Result.Succeeded succeeded) {
+        if (receipts.get(failed.receiptId()).available().compareTo(failed.amount()) < 0) {
+            difference(context, failed, succeeded, DifferenceCategory.MISSING, failed.amount(),
+                    "실패로 확정한 환불이 성공했는데 풀린 금액을 이미 썼다");
+            return false;
+        }
+        ledger.reserveRefund(context, failed.receiptId(), failed.id(), failed.amount());
+        difference(context, failed, succeeded, DifferenceCategory.TIMING_DIFFERENCE, null, "실패로 확정한 환불이 나중에 성공했다");
+        return true;
     }
 
     /** 내부 금액과 맞지 않는 결과다. 환불과 묶은 금액은 그대로 두고 담당자가 확인하게 한다(TD-10.3). */
     private Refund difference(OperationContext context, Refund refund, Result.Succeeded succeeded, DifferenceCategory category,
             Money amount, String detail) {
         cases.open(context, Set.of(category), "Refund", refund.id().value(), amount,
-                detail + ". 결제사 거래: " + succeeded.txnId());
+                detail + (refund.manual() ? ". 송금 거래: " : ". 결제사 거래: ") + succeeded.txnId());
         context.audit(new AuditEntry("REFUND_DIFFERENCE", "Refund", refund.id().value(), refund,
                 new Confirmation(refund.id(), succeeded.txnId(), succeeded.amount()), context.today()));
         return refund;

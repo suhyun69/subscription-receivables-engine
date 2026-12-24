@@ -83,8 +83,9 @@ class SettlementControllerTest extends SettlementFixture {
                 .andExpect(jsonPath("$.created").value(true)).andExpect(jsonPath("$.state.available.amount").value(1_000))
                 .andReturn().getResponse().getContentAsString();
         post("/admin/deposits", "k2", deposit).andExpect(jsonPath("$.created").value(false));
-        assertThat(jdbc.sql("SELECT DISTINCT occurred_on::text FROM receipt_movements").query(String.class).list())
-                .isEqualTo(List.of("2026-02-27"));
+        // 받은 돈은 입금일에, 충당은 채권이 생긴 날에 넣는다(Q50).
+        assertThat(jdbc.sql("SELECT kind || ' ' || occurred_on FROM receipt_movements ORDER BY seq").query(String.class).list())
+                .containsExactly("RECEIVE 2026-02-27", "ALLOCATE 2026-03-02");
 
         UUID allocation = UUID.fromString(JsonPath.read(body, "$.state.allocations[0].id.value"));
         UUID receipt = UUID.fromString(JsonPath.read(body, "$.state.receipt.id.value"));

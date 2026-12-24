@@ -38,12 +38,13 @@ class ReceiptController {
     }
 
     /**
-     * @param customerId 입금자를 모르면 비운다
-     * @param source     은행 코드
+     * @param customerId        입금자를 모르면 비운다
+     * @param source            은행 코드
+     * @param replacesReceiptId 취소한 입금을 다시 등록하면 그 취소된 수납(Q45). 처음 등록하면 비운다
      */
     record Registration(UUID customerId, @NotNull NewReceipt.Method method, String source, String sourceAccount,
             String externalTxnId, String payerName, String proofRef, @NotNull Instant receivedAt, @NotNull Long amount,
-            String reason) {
+            String reason, UUID replacesReceiptId) {
 
         NewReceipt receipt() {
             return new NewReceipt(customerId == null ? null : new CustomerId(customerId), method, source, sourceAccount,
@@ -57,7 +58,9 @@ class ReceiptController {
     @PostMapping
     Details register(@RequestHeader(REQUEST_KEY) String key, @Valid @RequestBody Registration body) {
         var actor = currentActor.get();
-        return registration.details(registration.register(body.receipt(), body.reason(), key, actor).id(), actor);
+        var recorded = body.replacesReceiptId() == null ? registration.register(body.receipt(), body.reason(), key, actor)
+                : registration.registerAgain(new ReceiptId(body.replacesReceiptId()), body.receipt(), body.reason(), key, actor);
+        return registration.details(recorded.id(), actor);
     }
 
     @PostMapping("/{id}/match")

@@ -13,6 +13,7 @@ import com.example.subscription.common.tla.TlaAction;
 import com.example.subscription.finance.application.port.ApprovalType;
 import com.example.subscription.finance.application.port.ApprovedAction;
 import com.example.subscription.finance.application.port.AuditEntry;
+import com.example.subscription.finance.application.port.ExternalRequestGate;
 import com.example.subscription.finance.application.port.OperationContext;
 import com.example.subscription.payment.application.port.PaymentProvider;
 import org.springframework.stereotype.Component;
@@ -20,6 +21,7 @@ import org.springframework.stereotype.Component;
 /**
  * 승인받은 환불. 미충당 금액에서만 하고 채권은 줄이지 않는다(R07-03). 이미 충당된 돈은 감액이나 충당 취소로 먼저 풀려야 한다.
  * 여기서는 금액을 묶고 요청을 저장하기만 하고, 결제사에는 {@link RefundProcessor}가 트랜잭션 밖에서 보낸다.
+ * 결제사를 거치지 않은 수납은 담당자가 송금한 뒤 {@link ManualRefunds}에 결과를 등록한다(Q43).
  */
 @Component
 class RefundAction implements ApprovedAction<RefundAction.Proposal> {
@@ -31,12 +33,15 @@ class RefundAction implements ApprovedAction<RefundAction.Proposal> {
     private final ReceiptLedger ledger;
     private final RefundStore refunds;
     private final PaymentProvider provider;
+    private final ExternalRequestGate gate;
 
-    RefundAction(ReceiptQueries receipts, ReceiptLedger ledger, RefundStore refunds, PaymentProvider provider) {
+    RefundAction(ReceiptQueries receipts, ReceiptLedger ledger, RefundStore refunds, PaymentProvider provider,
+            ExternalRequestGate gate) {
         this.receipts = receipts;
         this.ledger = ledger;
         this.refunds = refunds;
         this.provider = provider;
+        this.gate = gate;
     }
 
     @Override
@@ -56,11 +61,8 @@ class RefundAction implements ApprovedAction<RefundAction.Proposal> {
         if (!proposal.amount().positive()) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST, "환불할 금액은 0보다 커야 한다");
         }
-        if (receipt.method() != NewReceipt.Method.CARD) {
-            throw new BusinessException(ErrorCode.INVALID_REQUEST,
-                    "카드로 결제한 수납만 환불할 수 있다. 계좌입금처럼 결제사를 거치지 않은 돈의 환불 방법은 정해지지 않았다");
-        }
-        if (!receipt.source().equals(provider.code()) || !receipt.sourceAccount().equals(provider.merchantId())) {
+        if (!manual(receipt) && !(receipt.source().equals(provider.code())
+                && receipt.sourceAccount().equals(provider.merchantId()))) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST, "지금 연결된 결제사의 결제가 아니다: " + receipt.source());
         }
         requireNotBlocked(proposal.receiptId());
@@ -80,11 +82,20 @@ class RefundAction implements ApprovedAction<RefundAction.Proposal> {
     public void execute(OperationContext context, Proposal proposal) {
         ReceiptId receiptId = proposal.receiptId();
         requireNotBlocked(receiptId);
+        Receipt receipt = receipts.get(receiptId);
+        if (manual(receipt)) {
+            // 실행하면 담당자가 바로 송금한다. 복원한 뒤 대조하기 전이면 이미 돌려준 돈일 수 있다(R08-06).
+            gate.requireOpen(context);
+        }
         var id = RefundId.newId();
-        refunds.insert(context, id, receiptId, receipts.get(receiptId).customerId(), proposal.amount(), provider.code(),
-                id.toString());
+        refunds.insert(context, id, receiptId, receipt.customerId(), proposal.amount(),
+                manual(receipt) ? Refund.MANUAL : provider.code(), id.toString());
         ledger.reserveRefund(context, receiptId, id, proposal.amount());
         context.audit(new AuditEntry("REFUND_REQUESTED", "Refund", id.value(), null, refunds.get(id), context.today()));
+    }
+
+    private static boolean manual(Receipt receipt) {
+        return receipt.method() != NewReceipt.Method.CARD;
     }
 
     private void requireNotBlocked(ReceiptId id) {

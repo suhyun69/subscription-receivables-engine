@@ -92,6 +92,23 @@ abstract class RefundFixture {
                 customer, null, null), ReceiptId.class, context -> settlement.settleConfirmedPayment(context, receipt, target));
     }
 
+    /** 계좌로 받은 돈을 그 채권의 잔액까지 충당한다. */
+    ReceiptId deposited(String txnId, long amount, ReceivableId target) {
+        var receipt = bank(customer, txnId, amount);
+        return operations.execute(new OperationCommand(OperationType.RECORD_RECEIPT, key(), receipt, KIM, customer, null,
+                "입금 확인"), ReceiptId.class, context -> settlement.settleConfirmedPayment(context, receipt, target));
+    }
+
+    static NewReceipt bank(CustomerId owner, String txnId, long amount) {
+        return new NewReceipt(owner, NewReceipt.Method.BANK_TRANSFER, "bank", "account-1", txnId, null, "proof", PAID_AT,
+                Money.won(amount));
+    }
+
+    /** 전부 미충당으로 남은 계좌입금. */
+    ReceiptId unallocatedDeposit(long amount) {
+        return deposited("bank-" + key(), amount, scenario.opened(customer, 0));
+    }
+
     /** 전부 미충당으로 남은 카드 수납. */
     ReceiptId unallocated(long amount) {
         return paid("pg-" + key(), amount, scenario.opened(customer, 0));
@@ -109,6 +126,20 @@ abstract class RefundFixture {
 
     Approval approved(ReceiptId receipt, long amount) {
         return approvals.approve(request(receipt, amount).id(), "확인", key(), LEE);
+    }
+
+    Approval requestReversal(ReceiptId receipt) {
+        return approvals.request(ApprovalType.REVERSE_RECEIPT, customer, receipt.value(),
+                new ReverseReceiptAction.Proposal(receipt), "잘못 등록", key(), KIM);
+    }
+
+    Approval approvedReversal(ReceiptId receipt) {
+        return approvals.approve(requestReversal(receipt).id(), "확인", key(), LEE);
+    }
+
+    /** 승인받아 수납을 취소한다. */
+    void reversed(ReceiptId receipt) {
+        assertThat(execute(approvedReversal(receipt))).isEqualTo(ApprovalStatus.EXECUTED);
     }
 
     ApprovalStatus execute(Approval approval) {

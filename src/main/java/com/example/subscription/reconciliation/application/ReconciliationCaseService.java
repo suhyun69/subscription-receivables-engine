@@ -12,6 +12,7 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import com.example.subscription.collections.application.port.ReceiptQueries;
 import com.example.subscription.common.BusinessException;
 import com.example.subscription.common.ErrorCode;
 import com.example.subscription.common.Money;
@@ -40,10 +41,12 @@ public class ReconciliationCaseService implements ReconciliationCases {
     private static final int PAGE_SIZE = 100;
 
     private final Operations operations;
+    private final ReceiptQueries receipts;
     private final JdbcClient jdbc;
 
-    ReconciliationCaseService(Operations operations, JdbcClient jdbc) {
+    ReconciliationCaseService(Operations operations, ReceiptQueries receipts, JdbcClient jdbc) {
         this.operations = operations;
+        this.receipts = receipts;
         this.jdbc = jdbc;
     }
 
@@ -100,7 +103,10 @@ public class ReconciliationCaseService implements ReconciliationCases {
                 });
     }
 
-    /** 조사한 차이를 끝낸다. 담당자, 원인, 조치 내역이 있어야 한다(R09-03). 끝낸 건은 다시 바꾸지 않는다. */
+    /**
+     * 조사한 차이를 끝낸다. 담당자, 원인, 조치 내역이 있어야 한다(R09-03). 카드 결제가 누락된 차이는 그 결제의 수납도 있어야
+     * 한다(Q48). 끝낸 건은 다시 바꾸지 않는다.
+     */
     public ReconciliationCase close(CaseId id, String cause, String resolution, String reason, String requestKey, Actor actor) {
         record Request(String action, CaseId caseId, String cause, String resolution) {
         }
@@ -113,6 +119,7 @@ public class ReconciliationCaseService implements ReconciliationCases {
                     keep(resolution, before.resolution()));
             requireText(after.cause(), "원인");
             requireText(after.resolution(), "조치 내역");
+            requireRegistered(before);
             return after;
         });
     }
@@ -148,9 +155,12 @@ public class ReconciliationCaseService implements ReconciliationCases {
                 .param(externalTransactionId).query(ReconciliationCaseService::read).list();
     }
 
-    /** 외부에는 있는데 내부에 없다고 확인됐고 아직 처리하지 않은 차이의 수. */
+    /** 외부에는 있는데 내부에 없다고 확인됐고 아직 처리하지 않은 차이의 수. 카드 결제의 누락은 조사하며 유형을 바꿔도 센다. */
     long countUnresolvedMissing() {
-        return jdbc.sql("SELECT count(*) FROM reconciliation_cases WHERE status <> 'CLOSED' AND 'MISSING' = ANY (categories)")
+        return jdbc.sql("""
+                SELECT count(*) FROM reconciliation_cases c LEFT JOIN external_transactions t ON t.id = c.external_transaction_id
+                WHERE c.status <> 'CLOSED'
+                  AND ('MISSING' = ANY (c.categories) OR (t.type = 'CARD_PAYMENT' AND c.internal_id IS NULL))""")
                 .query(Long.class).single();
     }
 
@@ -226,6 +236,24 @@ public class ReconciliationCaseService implements ReconciliationCases {
     private static void requireOwner(ReconciliationCase found) {
         if (found.owner() == null) {
             throw new BusinessException(ErrorCode.INVALID_STATE, "담당자를 먼저 정해야 한다");
+        }
+    }
+
+    /**
+     * 카드 결제가 내부에 없던 차이면 그 거래의 수납이 등록됐는지 확인한다(Q48). 등록하지 않고 끝내면 복원 뒤에 이미 받은 돈을 다시
+     * 결제할 수 있다. 조사하면서 유형을 바꿔도 처음에 수납이 없던 것은 그대로이므로 유형으로 판단하지 않는다.
+     */
+    private void requireRegistered(ReconciliationCase found) {
+        if (found.externalTransactionId() == null || found.internalId() != null) {
+            return;
+        }
+        record Transaction(String type, String source, String account, String externalTxnId) {
+        }
+        var transaction = jdbc.sql("SELECT type, source, account, external_txn_id FROM external_transactions WHERE id = ?")
+                .param(found.externalTransactionId()).query(Transaction.class).single();
+        if (transaction.type().equals(ExternalTransaction.Type.CARD_PAYMENT.name()) && receipts.findByTransaction(
+                transaction.source(), transaction.account(), transaction.externalTxnId()).isEmpty()) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "누락된 카드 결제를 수납으로 등록해야 종료할 수 있다");
         }
     }
 

@@ -17,9 +17,15 @@ import com.example.subscription.common.Money;
 import com.example.subscription.common.id.ReceiptId;
 import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.common.tla.TlaInvariant;
+import com.example.subscription.finance.application.port.Approval;
+import com.example.subscription.finance.application.port.ApprovalStatus;
+import com.example.subscription.finance.application.port.ApprovalType;
+import com.example.subscription.finance.refund.HeldReturns.Resolution;
 import com.example.subscription.integration.application.port.InboxHandler.Outcome;
 import com.example.subscription.integration.inbox.Inbox;
 import com.example.subscription.payment.adapter.pg.FakePaymentProvider.Behavior;
+import com.example.subscription.payment.application.port.FailureClass;
+import com.example.subscription.payment.application.port.PaymentProvider.Result;
 import com.example.subscription.receivables.LedgerScenario;
 import com.example.subscription.receivables.application.port.CollectionState;
 import com.example.subscription.reconciliation.application.port.DifferenceCategory;
@@ -27,6 +33,7 @@ import com.example.subscription.testing.IntegrationTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Import;
 
@@ -137,6 +144,61 @@ class ForcedReturnTest extends RefundFixture {
         provider.finish("refund:" + unknown.requestKey());
         processor.checkUnresolved();
         assertReceipt(receipt, 1_000, 6_000, 3_000);
+    }
+
+    /** 묶었던 환불이 끝나 돈이 남은 뒤에는 승인받아 반영할 수 있다(Q49). */
+    @Test
+    @TlaInvariant({"R07.R07_08_UnresolvedRefundReserved", "R07.R07_04_ReturnedNotAllocated"})
+    void R07_08_반영하지_못한_차지백은_승인받아야_반영되고_쓸_수_있는_금액과_충당액의_합을_넘으면_반영되지_않는다() {
+        ReceivableId receivable = scenario.opened(customer, 6_000);
+        ReceiptId receipt = paid("pg-1", 10_000, receivable);
+        Refund refund = sent(receipt, 4_000, Behavior.KEEP_PROCESSING);
+        chargeback("pg-1", "cb-1", 6_001);
+        assertThatThrownBy(() -> requestResolution(receipt, "cb-1", Resolution.REFLECT)).satisfies(is(ErrorCode.BALANCE_CHANGED));
+        assertReceipt(receipt, 0, 6_000, 4_000);
+
+        Mockito.doReturn(new Result.Declined(FailureClass.TRANSIENT, "거절")).when(provider).findRefund(refund.requestKey());
+        processor.checkUnresolved();
+        assertReceipt(receipt, 0, 6_000, 0);
+        assertThat(refunds.sendBlocked(receipt)).isTrue();
+        Approval approval = requestResolution(receipt, "cb-1", Resolution.REFLECT);
+        assertThatThrownBy(() -> execute(approval)).satisfies(is(ErrorCode.NOT_APPROVED));
+        assertThatThrownBy(() -> approvals.approve(approval.id(), "확인", key(), KIM)).satisfies(is(ErrorCode.FORBIDDEN));
+        approvals.approve(approval.id(), "확인", key(), LEE);
+        assertThat(execute(approval)).isEqualTo(ApprovalStatus.EXECUTED);
+
+        assertReceipt(receipt, 6_001, 3_999, 0);
+        assertReceivable(receivable, 6_000, 3_999);
+        verify(collection).stop(any(), eq(receivable), any());
+        assertThat(refunds.sendBlocked(receipt)).isFalse();
+        assertThatThrownBy(() -> requestResolution(receipt, "cb-1", Resolution.RELEASE)).satisfies(is(ErrorCode.INVALID_STATE));
+        // 처리한 뒤에 같은 통지가 또 와도 다시 반영하거나 막지 않는다.
+        chargeback("pg-1", "cb-1", 6_001);
+        assertReceipt(receipt, 6_001, 3_999, 0);
+        assertThat(refunds.sendBlocked(receipt)).isFalse();
+    }
+
+    @Test
+    @TlaInvariant("R07.R07_08_UnresolvedRefundReserved")
+    void R07_08_차단만_풀면_금액은_그대로이고_처리하지_않은_차지백이_남아_있으면_환불이_계속_막힌다() {
+        ReceiptId receipt = unallocated(10_000);
+        String original = receipts.get(receipt).externalTxnId();
+        chargeback(original, "cb-1", 10_001);
+        chargeback(original, "cb-2", 10_002);
+        Approval both = approvals.approve(requestResolution(receipt, "cb-1", Resolution.RELEASE).id(), "확인", key(), LEE);
+        Approval same = approvals.approve(requestResolution(receipt, "cb-1", Resolution.RELEASE).id(), "확인", key(), LEE);
+        assertThat(execute(both)).isEqualTo(ApprovalStatus.EXECUTED);
+        assertThat(execute(same)).isEqualTo(ApprovalStatus.STALE);
+        assertReceipt(receipt, 0, 0, 0);
+        assertThatThrownBy(() -> request(receipt, 1)).satisfies(is(ErrorCode.INVALID_STATE));
+
+        execute(approvals.approve(requestResolution(receipt, "cb-2", Resolution.RELEASE).id(), "확인", key(), LEE));
+        assertThat(sent(receipt, 10_000, Behavior.APPROVE).status()).isEqualTo(RefundStatus.SUCCEEDED);
+    }
+
+    private Approval requestResolution(ReceiptId receipt, String txnId, Resolution resolution) {
+        return approvals.request(ApprovalType.RESOLVE_HELD_RETURN, customer, receipt.value(),
+                new ResolveHeldReturnAction.Proposal(receipt, txnId, resolution), "결제사 확인", key(), KIM);
     }
 
     @Test

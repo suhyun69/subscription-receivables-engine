@@ -17,6 +17,7 @@ public interface ReceiptQueries {
 
     Receipt get(ReceiptId id);
 
+    /** 그 외부 거래의 취소되지 않은 수납. 거래마다 최대 하나다(Q45). */
     Optional<Receipt> findByTransaction(String source, String sourceAccount, String externalTxnId);
 
     /** 확인된 환불, 차지백, 강제 취소. 한 번 저장하면 바뀌지 않는다. */
