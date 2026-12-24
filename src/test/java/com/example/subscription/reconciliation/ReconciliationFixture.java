@@ -13,6 +13,7 @@ import java.util.function.Function;
 
 import com.example.subscription.collections.application.port.NewReceipt;
 import com.example.subscription.collections.application.port.ReceiptLedger;
+import com.example.subscription.collections.application.port.ReceiptQueries;
 import com.example.subscription.common.BusinessException;
 import com.example.subscription.common.BusinessTime;
 import com.example.subscription.common.ErrorCode;
@@ -64,6 +65,8 @@ abstract class ReconciliationFixture {
     @Autowired
     ReceiptLedger receiptLedger;
     @Autowired
+    ReceiptQueries receipts;
+    @Autowired
     ReceivableQueries receivables;
     @Autowired
     LedgerScenario scenario;
@@ -101,6 +104,15 @@ abstract class ReconciliationFixture {
         return operations.execute(new OperationCommand(OperationType.RECORD_RECEIPT, key(), receipt, KIM, owner,
                 BusinessTime.dateOf(PAID_AT), "입금 확인"), ReceiptId.class,
                 context -> receiptLedger.record(context, receipt).id());
+    }
+
+    /** 카드사가 되찾아 간 돈을 기록한다. 쓸 수 있는 금액 안에서만 쓴다. */
+    void returned(String payment, ReceiptLedger.ReturnKind kind, String transaction, long amount) {
+        ReceiptId receipt = receipts.findByTransaction("fake", "account-1", payment).orElseThrow().id();
+        var confirmed = new ReceiptLedger.Return(kind, Money.won(amount), "fake", transaction, null, PAID_AT);
+        operations.execute(new OperationCommand(OperationType.RECORD_CHARGEBACK, key(), confirmed, Actor.system("refund"),
+                customer, BusinessTime.dateOf(PAID_AT), null), Boolean.class,
+                context -> receiptLedger.confirmReturn(context, receipt, confirmed));
     }
 
     <T> T inOperation(OperationType type, Actor actor, Class<T> result, Function<OperationContext, T> work) {

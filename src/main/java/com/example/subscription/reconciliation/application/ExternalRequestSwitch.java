@@ -13,7 +13,6 @@ import com.example.subscription.finance.application.port.OperationCommand;
 import com.example.subscription.finance.application.port.OperationContext;
 import com.example.subscription.finance.application.port.OperationType;
 import com.example.subscription.finance.application.port.Operations;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
 /**
@@ -26,21 +25,18 @@ public class ExternalRequestSwitch {
     private final Operations operations;
     private final ExternalRequestGate gate;
     private final ReconciliationCaseService cases;
-    private final JdbcClient jdbc;
 
-    ExternalRequestSwitch(Operations operations, ExternalRequestGate gate, ReconciliationCaseService cases, JdbcClient jdbc) {
+    ExternalRequestSwitch(Operations operations, ExternalRequestGate gate, ReconciliationCaseService cases) {
         this.operations = operations;
         this.gate = gate;
         this.cases = cases;
-        this.jdbc = jdbc;
     }
 
     /**
-     * @param open                   결제와 환불 요청이 나가는가
-     * @param unresolvedMissing      끝나지 않은 누락 차이의 수. 0이어야 대조를 끝낼 수 있다
-     * @param uncomparedTransactions 등록했지만 비교하지 못한 외부 거래의 수. 사람이 직접 확인한다
+     * @param open              결제와 환불 요청이 나가는가
+     * @param unresolvedMissing 끝나지 않은 누락 차이의 수. 0이어야 대조를 끝낼 수 있다
      */
-    public record State(boolean open, long unresolvedMissing, long uncomparedTransactions) {
+    public record State(boolean open, long unresolvedMissing) {
     }
 
     /**
@@ -85,7 +81,6 @@ public class ExternalRequestSwitch {
     }
 
     private State state() {
-        long uncompared = jdbc.sql("SELECT count(*) FROM external_transactions WHERE result IS NULL").query(Long.class).single();
-        return new State(gate.isOpen(), cases.countUnresolvedMissing(), uncompared);
+        return new State(gate.isOpen(), cases.countUnresolvedMissing());
     }
 }

@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 
 import com.example.subscription.common.BusinessTime;
 import com.example.subscription.common.ErrorCode;
@@ -24,7 +25,6 @@ import com.example.subscription.payment.domain.AttemptStatus;
 import com.example.subscription.payment.domain.CollectionStatus;
 import com.example.subscription.receivables.LedgerScenario;
 import com.example.subscription.reconciliation.application.port.DifferenceCategory;
-import com.example.subscription.testing.FakePorts.FakeReconciliationCases;
 import com.example.subscription.testing.IntegrationTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -34,9 +34,6 @@ import org.springframework.context.annotation.Import;
 @IntegrationTest
 @Import(LedgerScenario.class)
 class PaymentProcessorTest extends PaymentFixture {
-
-    @Autowired
-    FakeReconciliationCases reconciliation;
 
     @Test
     void 결제일에_전액을_한_번_결제하고_회수를_닫는다() {
@@ -422,10 +419,8 @@ class PaymentProcessorTest extends PaymentFixture {
         assertThat(attempts(id)).containsExactly(AttemptStatus.SUCCEEDED);
         assertThat(balance(id)).isZero();
         assertThat(status(id)).isEqualTo(CollectionStatus.CLOSED);
-        assertThat(reconciliation.opened()).singleElement().satisfies(opened -> {
-            assertThat(opened.categories()).containsExactly(DifferenceCategory.MISSING);
-            assertThat(opened.internalId()).isEqualTo(last(id).id().value());
-        });
+        assertThat(openedCases()).containsExactly(
+                new OpenedCase(DifferenceCategory.TIMING_DIFFERENCE.name(), last(id).id().value(), null));
         collectOn(1);
         assertThat(sent(id)).isEqualTo(1);
     }
@@ -468,10 +463,8 @@ class PaymentProcessorTest extends PaymentFixture {
                 PaymentTransactions.SYSTEM, key(), "조회", null));
         assertThat(balance(id)).isEqualTo(1_000);
         assertThat(collection(id).nextAttemptOn()).isEqualTo(DAY.plusDays(1));
-        assertThat(reconciliation.opened()).singleElement().satisfies(opened -> {
-            assertThat(opened.categories()).containsExactly(DifferenceCategory.AMOUNT_MISMATCH);
-            assertThat(opened.amountDifference()).isEqualTo(Money.won(-1_000));
-        });
+        assertThat(openedCases()).containsExactly(
+                new OpenedCase(DifferenceCategory.AMOUNT_MISMATCH.name(), last(id).id().value(), -1_000L));
     }
 
     @Test
@@ -515,5 +508,15 @@ class PaymentProcessorTest extends PaymentFixture {
         assertThat(collection(id).nextAttemptOn()).isEqualTo(DAY);
         processor.collectDue();
         assertThat(attempts(id)).containsExactly(AttemptStatus.SUCCEEDED);
+    }
+
+    /** @param categories 쉼표로 이은 차이 유형 */
+    private record OpenedCase(String categories, UUID internalId, Long amountDifference) {
+    }
+
+    private List<OpenedCase> openedCases() {
+        return jdbc.sql("""
+                SELECT array_to_string(categories, ',') AS categories, internal_id, amount_difference
+                FROM reconciliation_cases ORDER BY opened_at""").query(OpenedCase.class).list();
     }
 }

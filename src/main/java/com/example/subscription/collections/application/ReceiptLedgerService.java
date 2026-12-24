@@ -5,13 +5,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
-import com.example.subscription.collections.application.ReceiptRepository.ConfirmedReturn;
 import com.example.subscription.collections.application.ReceiptRepository.MovementKind;
 import com.example.subscription.collections.application.ReceiptRepository.MovementSource;
 import com.example.subscription.collections.application.port.Allocation;
 import com.example.subscription.collections.application.port.NewReceipt;
 import com.example.subscription.collections.application.port.Receipt;
 import com.example.subscription.collections.application.port.ReceiptLedger;
+import com.example.subscription.collections.application.port.ReceiptQueries.ConfirmedReturn;
 import com.example.subscription.common.BusinessException;
 import com.example.subscription.common.ErrorCode;
 import com.example.subscription.common.Money;

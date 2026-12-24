@@ -231,6 +231,30 @@ class OperationRunnerTest {
         run(command(KIM, "next", "내용"), this::audit);
     }
 
+    /** 고객의 첫 거래는 고객 락의 행도 함께 저장하므로, 그 행이 아직 보이지 않아도 기다려야 한다. */
+    @Test
+    @TlaInvariant("R08.R08_03_PastAnswerStable")
+    void R08_03_고객의_첫_거래가_진행_중이어도_끝날_때까지_기다린다() throws Exception {
+        var started = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        var running = CompletableFuture.runAsync(() -> run(command(KIM, "first", "내용"), context -> {
+            audit(context);
+            started.countDown();
+            await(finish);
+        }));
+        await(started);
+        var saved = CompletableFuture.supplyAsync(() -> {
+            operations.awaitInProgress(customer);
+            return count("financial_operations");
+        });
+        awaitLockWait();
+        assertThat(saved).isNotDone();
+        finish.countDown();
+        assertThat(saved.get(10, TimeUnit.SECONDS)).isEqualTo(1);
+        running.get(10, TimeUnit.SECONDS);
+        run(command(KIM, "next", "내용"), this::audit);
+    }
+
     @Test
     void 거래_안에서는_모든_거래를_기다릴_수_없다() {
         assertThatThrownBy(() -> run(command(KIM, "key", "내용"), context -> operations.awaitAllInProgress()))

@@ -307,7 +307,8 @@ class PaymentTransactions {
 
         Set<DifferenceCategory> differences = EnumSet.noneOf(DifferenceCategory.class);
         if (!attempt.awaitingResult()) {
-            differences.add(DifferenceCategory.MISSING);
+            // 같은 거래에서 수납했으므로 누락이 아니다. 누락으로 두면 복원 뒤 대조를 끝낼 수 없다.
+            differences.add(DifferenceCategory.TIMING_DIFFERENCE);
         }
         if (!result.amount().equals(attempt.amount())) {
             differences.add(DifferenceCategory.AMOUNT_MISMATCH);

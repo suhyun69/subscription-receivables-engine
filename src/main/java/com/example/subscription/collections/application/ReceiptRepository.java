@@ -120,17 +120,14 @@ class ReceiptRepository implements ReceiptQueries {
                 .update();
     }
 
-    /** 이미 확인된 반환. */
-    record ConfirmedReturn(UUID id, ReceiptId receiptId, ReceiptLedger.ReturnKind kind, Money amount, RefundId refundId) {
-    }
-
-    Optional<ConfirmedReturn> findReturn(String source, String externalTxnId) {
+    @Override
+    public Optional<ConfirmedReturn> findReturn(String source, String externalTxnId) {
         return jdbc.sql("SELECT * FROM receipt_returns WHERE source = ? AND external_txn_id = ?").params(source, externalTxnId)
                 .query((row, number) -> {
                     var refund = row.getObject("refund_id", UUID.class);
                     return new ConfirmedReturn(row.getObject("id", UUID.class), new ReceiptId(row.getObject("receipt_id", UUID.class)),
                             ReceiptLedger.ReturnKind.valueOf(row.getString("kind")), Money.won(row.getLong("amount")),
-                            refund == null ? null : new RefundId(refund));
+                            refund == null ? null : new RefundId(refund), SqlTime.get(row, "occurred_at"));
                 }).optional();
     }
 

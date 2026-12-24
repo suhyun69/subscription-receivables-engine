@@ -70,10 +70,8 @@ class RecoveryTest extends ReconciliationFixture {
     @Test
     void API로_상태를_보고_대조를_끝내고_켜고_끈다() throws Exception {
         restoreBackup();
-        register(Type.REFUND, "r-1", 1_000);
         mvc.perform(get("/admin/external-requests").with(as("kim", FINANCE))).andExpect(status().isOk())
-                .andExpect(jsonPath("$.open").value(false)).andExpect(jsonPath("$.unresolvedMissing").value(0))
-                .andExpect(jsonPath("$.uncomparedTransactions").value(1));
+                .andExpect(jsonPath("$.open").value(false)).andExpect(jsonPath("$.unresolvedMissing").value(0));
         send("/admin/external-requests/turn-on", FINANCE, "k1", REASON).andExpect(status().isConflict());
         send("/admin/external-requests/finish-recovery-check", FINANCE, "k2", "{}").andExpect(status().isBadRequest());
         send("/admin/external-requests/finish-recovery-check", "COLLECTION_OPERATOR", "k3", REASON).andExpect(status().isForbidden());

@@ -5,11 +5,7 @@ import java.util.UUID;
 
 import com.example.subscription.common.Money;
 
-/**
- * 결제사나 은행의 자료에서 확인한 거래. 수납이나 채권을 만들지 않는다.
- *
- * @param result 아직 비교하지 못했으면 {@code null}
- */
+/** 결제사나 은행의 자료에서 확인한 거래. 수납이나 채권을 만들지 않는다. */
 public record ExternalTransaction(UUID id, NewTransaction content, Result result, String registeredBy, Instant registeredAt) {
 
     /**

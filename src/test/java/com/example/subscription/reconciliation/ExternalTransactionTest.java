@@ -13,6 +13,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
+import com.example.subscription.collections.application.port.ReceiptLedger.ReturnKind;
 import com.example.subscription.common.ErrorCode;
 import com.example.subscription.common.Money;
 import com.example.subscription.common.id.ReceiptId;
@@ -107,13 +108,30 @@ class ExternalTransactionTest extends ReconciliationFixture {
     }
 
     @Test
-    void 환불과_차지백은_비교_전으로_남아_목록에서_찾을_수_있다() {
-        UUID refund = register(Type.REFUND, "r-1", 1_000).transaction().id();
-        UUID chargeback = register(Type.CHARGEBACK, "c-1", 1_000).transaction().id();
-        register(Type.PROVIDER_FEE, "f-1", 10);
-        assertThat(transactions.uncompared(KIM)).allSatisfy(t -> assertThat(t.result()).isNull())
-                .extracting(t -> t.id()).containsExactlyInAnyOrder(refund, chargeback);
-        assertThat(count("reconciliation_cases")).isZero();
+    void R09_01_환불과_차지백은_내부의_반환_기록과_비교한다() {
+        cardPaid("pg-1", 10_000, scenario.opened(customer, 1_000));
+        returned("pg-1", ReturnKind.CHARGEBACK, "c-1", 1_000);
+        returned("pg-1", ReturnKind.CANCELLATION, "c-2", 2_000);
+        for (Details details : List.of(register(Type.CHARGEBACK, "c-1", 1_000), register(Type.CHARGEBACK, "c-2", 2_000))) {
+            assertThat(details.transaction().result()).isEqualTo(Result.MATCHED);
+            assertThat(details.cases()).isEmpty();
+        }
+    }
+
+    @Test
+    void R09_02_환불과_차지백의_누락과_금액_차이를_찾는다() {
+        cardPaid("pg-1", 10_000, scenario.opened(customer, 1_000));
+        returned("pg-1", ReturnKind.CHARGEBACK, "c-1", 1_000);
+        returned("pg-1", ReturnKind.CHARGEBACK, "c-2", 1_000);
+        ReconciliationCase amount = register(Type.CHARGEBACK, "c-1", 1_500).cases().getFirst();
+        assertThat(amount.categories()).containsExactly(DifferenceCategory.AMOUNT_MISMATCH);
+        assertThat(amount.amountDifference()).isEqualTo(Money.won(500));
+        assertThat(amount.internalType()).isEqualTo("ReceiptReturn");
+        // 내부에 없거나, 같은 번호가 다른 종류로 기록돼 있으면 누락이다.
+        for (Details details : List.of(register(Type.REFUND, "r-1", 1_000), register(Type.REFUND, "c-2", 1_000))) {
+            assertThat(details.transaction().result()).isEqualTo(Result.DIFFERENT);
+            assertThat(details.cases().getFirst().categories()).containsExactly(DifferenceCategory.MISSING);
+        }
     }
 
     @Test

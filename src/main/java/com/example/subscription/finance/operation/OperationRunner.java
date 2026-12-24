@@ -142,8 +142,16 @@ public class OperationRunner implements Operations {
 
     @Override
     public void awaitInProgress(CustomerId customerId) {
-        jdbc.sql("SELECT customer_id FROM customer_locks WHERE customer_id = ? FOR SHARE")
-                .param(customerId.value()).query(UUID.class).optional();
+        if (!awaitLock(customerId)) {
+            // 행이 없어도 첫 거래가 넣고 아직 저장하지 않았을 수 있다. 같은 행을 넣어 보면 그 거래가 끝날 때까지 기다린다.
+            insertLock(customerId);
+            awaitLock(customerId);
+        }
+    }
+
+    private boolean awaitLock(CustomerId customerId) {
+        return jdbc.sql("SELECT customer_id FROM customer_locks WHERE customer_id = ? FOR SHARE")
+                .param(customerId.value()).query(UUID.class).optional().isPresent();
     }
 
     /** 모든 거래는 저장 시각을 정하기 전에 마감 상태를 공유로 잠근다. 배타로 잠갔다가 바로 놓으면 앞선 거래가 모두 끝나 있다. */
@@ -167,9 +175,13 @@ public class OperationRunner implements Operations {
     }
 
     private void lock(CustomerId customer) {
-        jdbc.sql("INSERT INTO customer_locks (customer_id) VALUES (?) ON CONFLICT DO NOTHING").param(customer.value()).update();
+        insertLock(customer);
         jdbc.sql("SELECT customer_id FROM customer_locks WHERE customer_id = ? FOR UPDATE")
                 .param(customer.value()).query(UUID.class).single();
+    }
+
+    private void insertLock(CustomerId customer) {
+        jdbc.sql("INSERT INTO customer_locks (customer_id) VALUES (?) ON CONFLICT DO NOTHING").param(customer.value()).update();
     }
 
     private String payloadHash(OperationCommand command) {

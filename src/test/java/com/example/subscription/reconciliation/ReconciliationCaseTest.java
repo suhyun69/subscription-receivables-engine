@@ -133,8 +133,6 @@ class ReconciliationCaseTest extends ReconciliationFixture {
         mvc.perform(get(path).with(as("kim", FINANCE))).andExpect(jsonPath("$.resolution").value("수납 등록"));
         mvc.perform(get("/admin/reconciliation-cases").param("status", "CLOSED").with(as("kim", FINANCE)))
                 .andExpect(jsonPath("$.length()").value(1));
-        mvc.perform(get("/admin/external-transactions/uncompared").with(as("kim", FINANCE)))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(0));
         mvc.perform(get("/admin/external-transactions/{id}", (String) JsonPath.read(body, "$.transaction.id"))
                 .with(as("kim", FINANCE))).andExpect(jsonPath("$.cases[0].status").value("CLOSED"));
 

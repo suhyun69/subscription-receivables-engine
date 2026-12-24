@@ -68,12 +68,6 @@ class ReconciliationController {
         return transactions.details(id, currentActor.get());
     }
 
-    /** 등록했지만 비교하지 못한 거래. */
-    @GetMapping("/external-transactions/uncompared")
-    List<ExternalTransaction> uncompared() {
-        return transactions.uncompared(currentActor.get());
-    }
-
     /** 상태를 적지 않으면 끝나지 않은 차이를 돌려준다. */
     @GetMapping("/reconciliation-cases")
     List<ReconciliationCase> list(@RequestParam(required = false) ReconciliationCase.Status status,

@@ -1,12 +1,16 @@
 package com.example.subscription.collections.application.port;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
+import com.example.subscription.common.Money;
 import com.example.subscription.common.id.AllocationId;
 import com.example.subscription.common.id.CustomerId;
 import com.example.subscription.common.id.ReceiptId;
 import com.example.subscription.common.id.ReceivableId;
+import com.example.subscription.common.id.RefundId;
 
 /** 수납과 충당의 조회. 금액을 정하는 처리는 고객 락을 잡은 거래 안에서 읽는다. */
 public interface ReceiptQueries {
@@ -14,6 +18,13 @@ public interface ReceiptQueries {
     Receipt get(ReceiptId id);
 
     Optional<Receipt> findByTransaction(String source, String sourceAccount, String externalTxnId);
+
+    /** 확인된 환불, 차지백, 강제 취소. 한 번 저장하면 바뀌지 않는다. */
+    Optional<ConfirmedReturn> findReturn(String source, String externalTxnId);
+
+    record ConfirmedReturn(UUID id, ReceiptId receiptId, ReceiptLedger.ReturnKind kind, Money amount, RefundId refundId,
+            Instant occurredAt) {
+    }
 
     List<Receipt> findByCustomer(CustomerId customerId);
 

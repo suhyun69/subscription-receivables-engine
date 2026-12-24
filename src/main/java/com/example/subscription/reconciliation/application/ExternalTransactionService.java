@@ -2,6 +2,7 @@ package com.example.subscription.reconciliation.application;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -12,7 +13,9 @@ import java.util.UUID;
 
 import com.example.subscription.collections.application.port.NewReceipt;
 import com.example.subscription.collections.application.port.Receipt;
+import com.example.subscription.collections.application.port.ReceiptLedger.ReturnKind;
 import com.example.subscription.collections.application.port.ReceiptQueries;
+import com.example.subscription.collections.application.port.ReceiptQueries.ConfirmedReturn;
 import com.example.subscription.common.BusinessException;
 import com.example.subscription.common.BusinessTime;
 import com.example.subscription.common.ErrorCode;
@@ -35,12 +38,10 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
 /**
- * 외부 거래를 한 건씩 등록하면서 내부 수납과 비교한다(R09-01, Q28). 차이를 찾아도 금액은 고치지 않고 차이 건만 만든다.
+ * 외부 거래를 한 건씩 등록하면서 내부의 수납이나 반환 기록과 비교한다(R09-01, Q28). 차이를 찾아도 금액은 고치지 않고 차이 건만 만든다.
  */
 @Service
 public class ExternalTransactionService {
-
-    private static final int PAGE_SIZE = 100;
 
     private final Operations operations;
     private final ReceiptQueries receipts;
@@ -63,7 +64,12 @@ public class ExternalTransactionService {
     }
 
     /** @param difference 외부 금액 - 내부 금액. 금액 차이가 없으면 {@code null} */
-    private record Difference(Set<DifferenceCategory> categories, Receipt receipt, Money difference, String detail) {
+    private record Difference(Set<DifferenceCategory> categories, String internalType, UUID internalId, Money difference,
+            String detail) {
+
+        static Difference missing(Money amount, String detail) {
+            return new Difference(EnumSet.of(DifferenceCategory.MISSING), null, null, amount, detail);
+        }
     }
 
     private record Comparison(Result result, Optional<Difference> difference) {
@@ -83,8 +89,7 @@ public class ExternalTransactionService {
         return operations.execute(command, Registered.class, context -> switch (transaction.type()) {
             case PROVIDER_SETTLEMENT, PROVIDER_FEE -> bookSettlement(context, transaction);
             case CARD_PAYMENT, BANK_DEPOSIT -> bookCustomerMoney(context, transaction);
-            // 내부의 반환 기록을 조회하는 포트가 없어 비교하지 못한다. 일치로 꾸미지 않고 비교 전으로 남긴다.
-            case REFUND, CHARGEBACK -> save(context, transaction, new Comparison(null, Optional.empty()));
+            case REFUND, CHARGEBACK -> save(context, transaction, compared(compareReturn(transaction)));
         });
     }
 
@@ -97,7 +102,7 @@ public class ExternalTransactionService {
         var booked = transaction.type() == Type.PROVIDER_FEE ? Optional.<Receipt>empty()
                 : receiptOf(transaction).filter(receipt -> receipt.method() != NewReceipt.Method.CARD);
         return save(context, transaction, new Comparison(Result.NOT_CUSTOMER_MONEY, booked.map(receipt ->
-                new Difference(EnumSet.of(DifferenceCategory.DUPLICATE), receipt, receipt.gross().negate(),
+                new Difference(EnumSet.of(DifferenceCategory.DUPLICATE), "Receipt", receipt.id().value(), receipt.gross().negate(),
                         "결제사 정산금이 고객의 입금으로 기록돼 있다"))));
     }
 
@@ -107,37 +112,56 @@ public class ExternalTransactionService {
      */
     @TlaAction("R09.BookDeposit")
     private Registered bookCustomerMoney(OperationContext context, NewTransaction transaction) {
-        Optional<Difference> difference = compare(transaction);
-        return save(context, transaction,
-                new Comparison(difference.isPresent() ? Result.DIFFERENT : Result.MATCHED, difference));
+        return save(context, transaction, compared(compare(transaction)));
+    }
+
+    private static Comparison compared(Optional<Difference> difference) {
+        return new Comparison(difference.isPresent() ? Result.DIFFERENT : Result.MATCHED, difference);
     }
 
     private Optional<Difference> compare(NewTransaction external) {
         Optional<Receipt> found = receiptOf(external);
         if (found.isEmpty()) {
-            return Optional.of(new Difference(EnumSet.of(DifferenceCategory.MISSING), null, external.amount(),
-                    "외부 거래에 해당하는 수납이 없다"));
+            return Optional.of(Difference.missing(external.amount(), "외부 거래에 해당하는 수납이 없다"));
         }
         Receipt receipt = found.get();
+        return difference(external, "Receipt", receipt.id().value(), receipt.gross(), receipt.receivedAt(),
+                receipt.customerId() == null);
+    }
+
+    /** 고객에게 돌아간 돈을 내부의 반환 기록과 비교한다. 강제 취소도 카드사가 되찾아 간 돈이라 차지백과 짝이 된다. */
+    private Optional<Difference> compareReturn(NewTransaction external) {
+        Optional<ConfirmedReturn> found = receipts.findReturn(external.source(), external.externalTxnId())
+                .filter(confirmed -> receipts.get(confirmed.receiptId()).sourceAccount().equals(external.account()))
+                .filter(confirmed -> (confirmed.kind() == ReturnKind.REFUND) == (external.type() == Type.REFUND));
+        if (found.isEmpty()) {
+            return Optional.of(Difference.missing(external.amount(), "외부 거래에 해당하는 환불이나 차지백 기록이 없다"));
+        }
+        ConfirmedReturn confirmed = found.get();
+        return difference(external, "ReceiptReturn", confirmed.id(), confirmed.amount(), confirmed.occurredAt(), false);
+    }
+
+    private static Optional<Difference> difference(NewTransaction external, String internalType, UUID internalId,
+            Money internalAmount, Instant internalTime, boolean customerUnknown) {
         var categories = EnumSet.noneOf(DifferenceCategory.class);
         var details = new ArrayList<String>();
-        Money difference = external.amount().minus(receipt.gross());
+        Money difference = external.amount().minus(internalAmount);
         if (!difference.zero()) {
             categories.add(DifferenceCategory.AMOUNT_MISMATCH);
-            details.add("금액: 외부 %d원, 수납 %d원".formatted(external.amount().amount(), receipt.gross().amount()));
+            details.add("금액: 외부 %d원, 내부 %d원".formatted(external.amount().amount(), internalAmount.amount()));
         }
         var externalDate = BusinessTime.dateOf(external.occurredAt());
-        var receivedDate = BusinessTime.dateOf(receipt.receivedAt());
-        if (!externalDate.equals(receivedDate)) {
+        var internalDate = BusinessTime.dateOf(internalTime);
+        if (!externalDate.equals(internalDate)) {
             categories.add(DifferenceCategory.TIMING_DIFFERENCE);
-            details.add("날짜: 외부 %s, 수납 %s".formatted(externalDate, receivedDate));
+            details.add("날짜: 외부 %s, 내부 %s".formatted(externalDate, internalDate));
         }
-        if (receipt.customerId() == null) {
+        if (customerUnknown) {
             categories.add(DifferenceCategory.CUSTOMER_UNMATCHED);
             details.add("입금자를 모르는 수납이다");
         }
         return categories.isEmpty() ? Optional.empty()
-                : Optional.of(new Difference(categories, receipt, difference.zero() ? null : difference,
+                : Optional.of(new Difference(categories, internalType, internalId, difference.zero() ? null : difference,
                         String.join(", ", details)));
     }
 
@@ -155,7 +179,7 @@ public class ExternalTransactionService {
                 ON CONFLICT (source, account, external_txn_id, type) DO NOTHING""")
                 .params(id, transaction.source(), transaction.account(), transaction.externalTxnId(),
                         transaction.type().name(), transaction.amount().amount(), SqlTime.toSql(transaction.occurredAt()),
-                        comparison.result() == null ? null : comparison.result().name(), context.actor().id(),
+                        comparison.result().name(), context.actor().id(),
                         SqlTime.toSql(context.recordedAt()))
                 .update();
         if (inserted == 0) {
@@ -164,8 +188,7 @@ public class ExternalTransactionService {
         context.audit(new AuditEntry("EXTERNAL_TRANSACTION_REGISTERED", "ExternalTransaction", id, null, find(id),
                 context.occurredOn()));
         comparison.difference().ifPresent(found -> cases.open(context, id, found.categories(),
-                found.receipt() == null ? null : "Receipt", found.receipt() == null ? null : found.receipt().id().value(),
-                found.difference(), found.detail()));
+                found.internalType(), found.internalId(), found.difference(), found.detail()));
         return new Registered(id, true);
     }
 
@@ -189,13 +212,6 @@ public class ExternalTransactionService {
         return new Details(find(id), cases.ofExternalTransaction(id));
     }
 
-    /** 등록했지만 비교하지 못한 거래. 사람이 직접 확인해야 한다. 오래된 것부터다. */
-    public List<ExternalTransaction> uncompared(Actor actor) {
-        actor.requireAny(Role.FINANCE_OPERATOR);
-        return jdbc.sql("SELECT * FROM external_transactions WHERE result IS NULL ORDER BY registered_at, id LIMIT ?")
-                .param(PAGE_SIZE).query(ExternalTransactionService::read).list();
-    }
-
     @TlaVariable("R09.booked")
     private ExternalTransaction find(UUID id) {
         return jdbc.sql("SELECT * FROM external_transactions WHERE id = ?").param(id)
@@ -204,11 +220,10 @@ public class ExternalTransactionService {
     }
 
     private static ExternalTransaction read(ResultSet row, int n) throws SQLException {
-        String result = row.getString("result");
         return new ExternalTransaction(row.getObject("id", UUID.class),
                 new NewTransaction(row.getString("source"), row.getString("account"), row.getString("external_txn_id"),
                         Type.valueOf(row.getString("type")), Money.won(row.getLong("amount")), SqlTime.get(row, "occurred_at")),
-                result == null ? null : Result.valueOf(result), row.getString("registered_by"),
+                Result.valueOf(row.getString("result")), row.getString("registered_by"),
                 SqlTime.get(row, "registered_at"));
     }
 
