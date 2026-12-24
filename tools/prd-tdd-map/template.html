@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>기획서–설계서 연결 지도</title>
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#fff,#0e1116);--mid:light-dark(#f3f4f5,#161a21);--ink:light-dark(#14171a,#e8eaed);--sub:light-dark(#5a626b,#a0a8b2);
+--rule:light-dark(#d9dce0,#2c323b);--code:light-dark(#f3f4f5,#1a1f27);--g0:light-dark(#6b7480,#8b95a1);
+--g1:light-dark(#d9241d,#ff6b63);--g2:light-dark(#0a5cff,#6b9dff);--g3:light-dark(#00853f,#3cc47c);--g4:light-dark(#b36b00,#f0ab3c);--g5:light-dark(#7a35c9,#b98af5);
+--g6:light-dark(#00808f,#35c0d0);--g7:light-dark(#c2187a,#f56bb5);--g8:light-dark(#6e4a2a,#c99c74);--g9:light-dark(#4c7a00,#9cc93f);--g10:light-dark(#2b3a8f,#8f9df0)}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{display:grid;grid-template-rows:auto minmax(0,1fr) auto;background:var(--bg);color:var(--ink);font:14px/1.6 Pretendard,"Apple SD Gothic Neo","Noto Sans KR",system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--g2);outline-offset:-2px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;padding:10px 16px;border-bottom:1px solid var(--rule)}
+h1{font-size:18px;line-height:1.3;margin:0}
+#stat{color:var(--sub);font-size:13px;margin-right:auto}
+.seg{display:flex;border:1px solid var(--rule);border-radius:7px;overflow:hidden}
+.seg button{padding:5px 13px}.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.kinds{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px}
+.kinds label{display:flex;align-items:center;gap:5px;cursor:pointer}
+.kinds svg{width:24px;height:6px}.kinds line{stroke:var(--ink);stroke-width:2}
+main{position:relative;display:grid;grid-template-columns:minmax(0,1fr) clamp(84px,21vw,300px) minmax(0,1fr)}
+.pane{overflow:auto;overscroll-behavior:contain;padding:0 0 12px}
+.pane>h2{position:sticky;top:0;z-index:2;margin:0;padding:8px 14px;background:var(--bg);border-bottom:1px solid var(--rule);font-size:14px}
+.pane>h2 small{font-weight:400;color:var(--sub);margin-left:6px}
+#wires{background:var(--mid);width:100%;height:100%;display:block;overflow:hidden}
+#wires path{fill:none;stroke-linecap:round;stroke-linejoin:round;transition:opacity .12s}
+@media(prefers-reduced-motion:reduce){#wires path{transition:none}}
+.sec{--c:var(--g0)}
+.head{display:flex;align-items:center;gap:8px;padding:4px 12px;min-height:31px;border-bottom:1px solid var(--rule);cursor:pointer}
+.head:hover,.n:not(.sec):hover{background:var(--mid)}
+.fold{flex:none;width:22px;height:22px;padding:0;color:var(--sub);border-radius:4px}
+.fold::before{content:"";display:block;width:7px;height:7px;margin:auto;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg) translate(-1px,-1px)}
+.closed>.head .fold::before{transform:rotate(-45deg)}
+.closed>.body{display:none}
+.tag{flex:none;font-weight:700;color:var(--c);font-variant-numeric:tabular-nums}
+.ttl{font-weight:600;flex:1}
+.d1>.head .ttl{font-size:15px}.d2>.head{padding-left:30px}.d2>.head .ttl{font-weight:500}
+.sec:not(.closed)>.head{background:var(--mid)}
+.lv1 .pane>:not(.sec,h2),.lv1 .sec[data-r]>.body>p{display:none}.lv1 .head{min-height:0;padding-block:clamp(1px,.32vh,5px)}
+.body{padding:0 14px}.body>.sec{margin:0 -14px}
+.body>:is(p,ul,ol,.tw,pre,blockquote,h4){margin:10px 0}
+.body ul,.body ol{padding-left:20px}.body li{margin:5px 0}
+.tw{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px;line-height:1.5}
+th,td{text-align:left;vertical-align:top;padding:6px 8px;border-bottom:1px solid var(--rule);min-width:52px}th{color:var(--sub);font-weight:600}
+td:first-child{white-space:nowrap}.long td:first-child{white-space:normal;overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--code);padding:10px 12px;border-radius:6px;font:12px/1.6 ui-monospace,Menlo,monospace;word-break:normal;overflow-wrap:normal}
+pre .n{font-weight:700;color:var(--ink);cursor:pointer}
+code{font:.9em ui-monospace,Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:3px}
+.mm{overflow-x:auto;margin:10px 0}.mm svg{max-width:100%;height:auto}
+blockquote{padding:9px 12px;background:light-dark(#fff8d6,#2b2612);border-radius:6px;font-size:13px;cursor:pointer}
+.cm blockquote{margin:5px 0;padding:6px 10px}.cm>.head .ttl{font-weight:600}
+.ref{padding:0 5px;border-radius:4px;font-weight:700;color:var(--c);background:var(--bg);border:1px solid var(--c);font-size:12px;line-height:1.5}
+tr.n{cursor:pointer}tr.n td:first-child{font-weight:700;color:var(--c)}
+.hit:not(.sec),.hit>.head{background:color-mix(in srgb,var(--h) 13%,var(--bg))!important}
+.sel:not(.sec),.sel>.head{background:color-mix(in srgb,var(--h) 26%,var(--bg))!important}
+footer{display:flex;align-items:center;gap:8px;height:46px;padding:0 16px;border-top:1px solid var(--rule);overflow-x:auto;white-space:nowrap;font-size:13px}
+footer>*{flex:none}footer span{color:var(--sub)}footer b{color:var(--ink)}
+footer button{flex:none;border:1px solid var(--rule);border-radius:6px;padding:4px 9px}footer button:hover{border-color:var(--ink)}
+footer .m{border-style:dashed}
+@media(max-width:760px){body{font-size:12px}.d1>.head .ttl{font-size:12px}.head{padding:4px 6px;gap:4px}.d2>.head{padding-left:10px}.ttl{line-height:1.35}#stat{width:100%;order:9}}
+</style>
+</head>
+<body>
+<header>
+<h1>기획서–설계서 연결 지도</h1><span id="stat"></span>
+<div class="seg" id="levels"><button data-v="1">한눈에</button><button data-v="2">항목별</button><button data-v="3">원문 전체</button></div>
+<div class="kinds">
+<label><input type="checkbox" id="k-c" checked><svg><line x1="0" y1="3" x2="24" y2="3"/></svg>매칭 코멘트</label>
+<label><input type="checkbox" id="k-t"><svg><line x1="0" y1="3" x2="24" y2="3" stroke-dasharray="7 4"/></svg>표의 PRD 열</label>
+<label><input type="checkbox" id="k-m"><svg><line x1="0" y1="3" x2="24" y2="3" stroke-dasharray="1.5 4.5"/></svg>부록 추적표(RTM)</label>
+</div>
+</header>
+<main>
+<div class="pane" id="L"><h2>기획서<small id="pl"></small></h2></div>
+<svg id="wires" aria-hidden="true"></svg>
+<div class="pane" id="R"><h2>기술설계서<small id="tl"></small></h2></div>
+</main>
+<footer id="info"></footer>
+<script>
+{
+const DOC=/*DATA*/null;
+const $=s=>document.querySelector(s),L=$('#L'),R=$('#R'),svg=$('#wires'),info=$('#info');
+const esc=s=>s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const inline=s=>s.split(/(`[^`]+`)/).map(p=>p[0]=='`'&&p.length>1?`<code>${esc(p.slice(1,-1))}</code>`:esc(p).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>')).join('');
+const el=(t,c,h)=>{const e=document.createElement(t);if(c)e.className=c;if(h!=null)e.innerHTML=h;return e};
+const pad=n=>String(n).padStart(2,'0');
+
+// "R04-01~07", "R02-02/06", "UAT-06/15", "§3/6/13" 형태의 참조를 개별 ID로 펼친다
+function refs(s){
+  const out=[],expand=(a,rest,f)=>{let last=+a;out.push(f(last));for(const m of rest.matchAll(/([\/~])(\d+)/g)){if(m[1]=='~')for(let i=last+1;i<=+m[2];i++)out.push(f(i));else out.push(f(+m[2]));last=+m[2]}};
+  for(const m of s.matchAll(/R(\d\d)-(\d\d)((?:[\/~]\d\d(?!\d))*)/g))expand(m[2],m[3],i=>`R${m[1]}-${pad(i)}`);
+  for(const m of s.matchAll(/UAT-(\d\d)((?:[\/~]\d\d(?!\d))*)/g))expand(m[1],m[2],i=>`UAT-${pad(i)}`);
+  for(const m of s.matchAll(/§(\d+(?:\.\d+)?)((?:\/\d+)*)/g)){out.push('§'+m[1]);for(const x of m[2].matchAll(/\d+/g))out.push('§'+x[0])}
+  return [...new Set(out)];
+}
+const nodes={},links=[],pend=[],tdOf=e=>e.closest('.d1')._id;
+const color=id=>{const m=/^R(\d\d)/.exec(id);return `var(--g${m?+m[1]:0})`};
+const reg=(e,id,label)=>{e.classList.add('n');e._id=id;e._label=label||id;nodes[id]=e;return e};
+const want=(b,ids,k)=>ids.forEach(a=>pend.push([a,b,k]));
+
+function build(md,root,prd){
+  const ls=md.split('\n');let i=0,h2=null,cur=null,key='';
+  const section=(depth,line)=>{
+    let t=line.replace(/^#+ /,''),id,tag;
+    if(prd){const r=/^(R\d\d)\. (.*)/.exec(t),n=/^(\d+(?:\.\d+)?)\.? (.*)/.exec(t);[id,tag,t]=r?[r[1],r[1],r[2]]:n?['§'+n[1],n[1],n[2]]:['x'+i,'',t]}
+    else{const d=/^(TD-\d\d)\. (.*)/.exec(t),n=/^(\d+(?:\.\d+)?)\.? (.*)/.exec(t);[id,tag,t]=d?[d[1],d[1],d[2]]:n?['s'+n[1],n[1],n[2]]:['x'+i,'',t]}
+    const s=reg(el('section','sec d'+depth),(prd?'':'t:')+id,(tag+' '+t).trim());s.style.setProperty('--c',prd?color(id):'var(--ink)');
+    const h=el('div','head',`<button class="fold" aria-label="접기/펼치기"></button>${tag?`<span class="tag">${tag}</span>`:''}<span class="ttl">${inline(t)}</span>`);
+    s.append(h,el('div','body'));if(id=='§5')s.dataset.r=1;return s;
+  };
+  // 하위 절이 없는 TD의 본문은 접을 수 있도록 '설계 내용' 절로 묶는다
+  const put=e=>{(cur||root).append(e)};
+  while(i<ls.length){
+    const l=ls[i];
+    if(/^# /.test(l)||/^---$/.test(l)||!l.trim()){i++;continue}
+    if(/^## /.test(l)){const s=section(1,l);root.append(s);h2=cur=s.lastChild;key=s._id;i++;
+      if(!prd&&/^t:TD/.test(key)){let j=i;while(j<ls.length&&!/^##/.test(ls[j]))j++;if(!/^### /.test(ls[j]||''))h2._wrap=true}
+      continue}
+    if(/^### /.test(l)){const s=section(2,l);h2.append(s);cur=s.lastChild;i++;continue}
+    // 코멘트 블록은 접을 수 있는 하위 절로 만들고, 요구사항별 한 줄이 각각 노드가 된다
+    if(/^>/.test(l)){const qs=[];let at=i;while(/^>/.test(ls[i]||''))qs.push(ls[i++].replace(/^> ?/,''));
+      const td=cur.closest('.d1')._label.split(' ')[0],m=/^\*\*(PRD 매칭 코멘트)\s*(?:\((.*?)\))?:\*\*\s*(.*)$/.exec(qs[0]);
+      const s=section(2,'### '+(m?m[1]+(m[2]?` (${m[2].replace(/^TD-\d\d, /,'')})`:''):'코멘트'));s.classList.add('cm');s._label=td+' 매칭 코멘트';cur.append(s);
+      if(m)qs[0]=m[3];
+      for(const x of qs){at++;if(!x.trim())continue;
+        const t=x.replace(/^- /,''),ids=refs(t.replace(/“[^”]*”/g,'')),q=el('blockquote','',inline(t).replace(/\[PRD:(R\d\d-\d\d)((?:\/\d\d)*)\]/g,(m,a,b)=>[a,...[...b.matchAll(/\d\d/g)].map(x=>a.slice(0,4)+x[0])].map(x=>`<button class="ref" data-go="${x}" style="--c:${color(x)}">${x}</button>`).join(' ')));
+        reg(q,'q'+at,td+(/^R/.test(ids[0]||'')?' 코멘트 · '+ids[0]:' 범위 근거'));s.lastChild.append(q);want(q,ids,'c')}
+      continue}
+    if(cur===h2&&h2&&h2._wrap){const s=section(2,'### 설계 내용');h2.append(s);cur=s.lastChild}
+    if(/^```/.test(l)){const lang=l.slice(3),b=[];i++;while(!/^```/.test(ls[i]))b.push(ls[i++]);i++;
+      if(lang=='mermaid'){const d=el('div','mm');const p=el('pre');p.textContent=b.join('\n');d.append(p);d._src=b.join('\n');put(d);continue}
+      const p=el('pre');for(const x of b){const s=el('span');s.textContent=x+'\n';if(!prd&&/^\s*(#|--) .*PRD/.test(x)){const at=(cur.parentNode._label)+' · 코드 주석';reg(s,'k'+Math.random(),at);want(s,refs(x),'c')}p.append(s)}
+      put(p);continue}
+    if(/^\|/.test(l)){const rows=[];while(/^\|/.test(ls[i]||''))rows.push(ls[i++].replace(/^\||\|\s*$/g,'').split('|').map(x=>x.trim()));
+      const hd=rows[0],t=el('table','',`<thead><tr>${hd.map(x=>`<th>${inline(x)}</th>`).join('')}</tr></thead>`),tb=el('tbody');
+      if(Math.max(...rows.slice(2).map(r=>r[0].length))>16)t.classList.add('long');
+      const pc=prd?-1:hd.findIndex(x=>x=='PRD'||x=='PRD 매칭'),rtm=!prd&&hd[0]=='PRD ID';
+      for(const r of rows.slice(2)){const tr=el('tr','',r.map(x=>`<td>${inline(x)}</td>`).join(''));
+        if(prd&&/^(R\d\d-\d\d|UAT-\d\d)$/.test(r[0])){reg(tr,r[0],r[0]+' '+r[1]);tr.style.setProperty('--c',color(r[0]))}
+        if(pc>=0){reg(tr,'t:'+r[0],(cur.parentNode._label.split(' ')[0])+' '+r[0]);want(tr,refs(r[pc]),'t')}
+        if(rtm)for(const m of r[2].matchAll(/TD-\d\d/g))pend.push([r[0],'t:'+m[0],'m']);
+        tb.append(tr)}
+      t.append(tb);const w=el('div','tw');w.append(t);put(w);continue}
+    const li=/^(- |\d+\. )/;
+    if(li.test(l)){const u=el(/^\d/.test(l)?'ol':'ul');while(li.test(ls[i]||''))u.append(el('li','',inline(ls[i++].replace(li,''))));put(u);continue}
+    const p=[];while(ls[i]&&ls[i].trim()&&!/^(#|>|\||```|- |---$)/.test(ls[i]))p.push(inline(ls[i++].trim()));
+    if(!p.length){i++;continue}
+    const e=el('p','',p.join('<br>'));
+    if(!prd&&/\[PRD:/.test(l)&&key!='t:s0'){reg(e,'p'+i,cur.parentNode._label+' · 본문');want(e,refs(l),'c')}
+    if(cur)put(e);else{e.style.cssText='margin:0;padding:8px 14px;color:var(--sub);font-size:13px';root.append(e)}
+  }
+}
+$('#pl').textContent=DOC.prdLabel;$('#tl').textContent=DOC.tddLabel;
+build(DOC.prd,L,true);build(DOC.tdd,R,false);
+const missing=[];
+for(let [a,b,k] of pend){const x=nodes[a],y=typeof b=='string'?nodes[b]:b;if(x&&y)links.push({a:x,b:y,k});else missing.push([a,b])}
+// 추적표 연결 중 코멘트가 이미 있는 것은 중복 표시하지 않는다
+const pair=l=>l.a._id+'>'+tdOf(l.b),setOf=k=>new Set(links.filter(l=>l.k==k&&/^R/.test(l.a._id)).map(pair)),cs=setOf('c'),ms=setOf('m');
+for(const l of links)l.dup=l.k=='m'&&cs.has(pair(l));
+const reqs=Object.keys(nodes).filter(x=>/^R\d\d-\d\d$/.test(x)),cov=k=>reqs.filter(r=>links.some(l=>l.a==nodes[r]&&k.includes(l.k))).length;
+const only=(x,y)=>[...x].filter(z=>!y.has(z)).length;
+$('#stat').textContent=`상세 요구사항 ${reqs.length}개 중 ${cov('c')}개가 코멘트로 연결, 요구사항–설계 연결 ${cs.size}쌍, 추적표와 불일치 ${only(cs,ms)+only(ms,cs)}건`;
+window.__map={links,missing,nodes};
+
+// 접힌 절 안의 항목은 가장 바깥의 접힌 절 제목으로 올려 붙인다
+const secs=[...document.querySelectorAll('.sec')];
+const seen=e=>{let r=e;for(let p=e.parentElement;p&&!p.classList.contains('pane');p=p.parentElement)if(p.classList.contains('closed'))r=p;return r};
+const box=e=>e.classList.contains('sec')?e.firstChild:e;
+let sel=null,hov=null,raf=0;
+const kinds=()=>['c','t','m'].filter(k=>$('#k-'+k).checked);
+const touch=(l,s)=>s.contains(l.a)||s.contains(l.b);
+const draw=()=>{raf=raf||requestAnimationFrame(()=>{raf=0;paint()})};
+
+function paint(){
+  const f=svg.getBoundingClientRect(),W=f.width,H=f.height,on=kinds(),act=hov||sel;
+  const g=new Map(),rank={c:0,t:1,m:2};
+  for(const l of links){
+    if(l.dup&&!on.includes('m'))continue;const hot=act&&touch(l,act);
+    if(!on.includes(l.k)&&!hot)continue;
+    const a=seen(l.a),b=seen(l.b);let m=g.get(a);if(!m)g.set(a,m=new Map());
+    const o=m.get(b);if(!o)m.set(b,{a,b,k:l.k,hot,n:1});else{o.n++;o.hot=o.hot||hot;if(rank[l.k]<rank[o.k])o.k=l.k}
+  }
+  const rc=new Map(),rect=e=>{let r=rc.get(e);if(!r){const q=box(e).getBoundingClientRect();rc.set(e,r={t:q.top-f.top,h:q.height})}return r};
+  const top=L.firstElementChild.offsetHeight,vis=y=>y>top&&y<H;
+  let es=[];
+  for(const m of g.values())for(const e of m.values()){const r=rect(e.a);e.y1=r.t+r.h/2;e.r=rect(e.b);es.push(e)}
+  // 오른쪽 항목마다 들어오는 선의 접점을 세로로 나눠 겹치지 않게 한다
+  const inn=new Map();for(const e of es){if(!inn.has(e.b))inn.set(e.b,[]);inn.get(e.b).push(e)}
+  for(const v of inn.values()){v.sort((x,y)=>x.y1-y.y1);v.forEach((e,i)=>{const s=Math.min(6,(e.r.h-6)/v.length);e.y2=e.r.t+e.r.h/2+(i-(v.length-1)/2)*s})}
+  es=es.filter(e=>vis(e.y1)||vis(e.y2));
+  // 왼쪽 항목마다 세로 통로 하나를 쓰고, 구간이 겹치지 않는 항목끼리는 통로를 공유한다
+  const src=new Map();for(const e of es){let s=src.get(e.a);if(!s)src.set(e.a,s={y:e.y1,lo:e.y1,hi:e.y1,d:0});s.lo=Math.min(s.lo,e.y2);s.hi=Math.max(s.hi,e.y2);s.d+=e.y2-e.y1}
+  const all=[...src.values()],order=[...all.filter(s=>s.d>=0).sort((a,b)=>b.y-a.y),...all.filter(s=>s.d<0).sort((a,b)=>a.y-b.y)],lanes=[];
+  for(const s of order){let i=lanes.findIndex(z=>z.every(o=>s.lo>o.hi+10||s.hi<o.lo-10));if(i<0)i=lanes.push([])-1;lanes[i].push(s);s.i=i}
+  const m0=Math.min(22,W*.14),step=lanes.length>1?(W-2*m0)/(lanes.length-1):0;
+  const cap=y=>Math.max(-60,Math.min(H+60,y));
+  let lines='',dots='';const dd=new Set();
+  es.sort((x,y)=>!!x.hot-!!y.hot);
+  for(const e of es){
+    const x=lanes.length>1?m0+src.get(e.a).i*step:W/2,a=cap(e.y1),b=cap(e.y2),dy=b-a,q=Math.min(9,Math.abs(dy)/2,m0-6),s=Math.sign(dy),c=e.a._id?color(e.a._id):color('');
+    const d=Math.abs(dy)<1?`M5 ${a}H${W-5}`:`M5 ${a}H${x-q}Q${x} ${a} ${x} ${a+s*q}V${b-s*q}Q${x} ${b} ${x+q} ${b}H${W-5}`;
+    const op=act?(e.hot?1:.1):.85,w=e.hot?2.6:1.6;
+    lines+=`<path d="${d}" style="stroke:${c}" stroke-width="${w}" opacity="${op}"${e.k=='t'?' stroke-dasharray="7 5"':e.k=='m'?' stroke-dasharray="1 5"':''}/>`;
+    const dot=(px,py,r)=>{const key=px+'|'+py.toFixed(1);if(vis(py)&&(e.hot||!dd.has(key))){dd.add(key);dots+=`<circle cx="${px}" cy="${py}" r="${r}" style="fill:${c}" opacity="${act&&!e.hot?.25:1}"/>`}};
+    dot(5,a,4.5);dot(W-5,b,3);
+  }
+  svg.innerHTML=lines+dots+`<rect width="${W}" height="${top}" style="fill:var(--bg)"/><rect y="${top-1}" width="${W}" height="1" style="fill:var(--rule)"/>`;
+  document.querySelectorAll('.hit,.sel').forEach(e=>e.classList.remove('hit','sel'));
+  if(act){for(const e of es)if(e.hot)for(const z of [e.a,e.b]){z.classList.add('hit');z.style.setProperty('--h',color(e.a._id))}
+    const z=seen(act);z.classList.add('sel');z.style.setProperty('--h',L.contains(z)?color(z._id):'var(--g0)')}
+}
+const others=s=>{const m=new Map();for(const l of links){if(l.dup)continue;const o=s.contains(l.a)?l.b:s.contains(l.b)?l.a:0;if(!o)continue;const p=m.get(o);if(!p||'ctm'.indexOf(l.k)<'ctm'.indexOf(p))m.set(o,l.k)}return [...m].sort((x,y)=>'ctm'.indexOf(x[1])-'ctm'.indexOf(y[1]))};
+function tell(){
+  info.textContent='';
+  if(!sel){info.append(el('span','','항목을 누르면 연결된 선만 남고, 여기에 상대 항목이 나옵니다. 절 왼쪽의 화살표로 접고 펼칩니다.'));return}
+  const o=others(sel),b=el('b');b.textContent=sel._label.length>44?sel._label.slice(0,44)+'…':sel._label;
+  const x=el('button');x.textContent='선택 해제';x.onclick=()=>pick(null);info.append(x,b,el('span','',o.length?`연결 ${o.length}`:'연결된 항목이 없습니다'));
+  for(const [n,k] of o){const t=el('button',k=='m'?'m':'');t.textContent=(n._label.length>30?n._label.slice(0,30)+'…':n._label)+(k=='t'?' (표)':k=='m'?' (추적표)':'');t.onclick=()=>go(n);info.append(t)}
+  info.scrollLeft=0;
+}
+const pane=e=>L.contains(e)?L:R;
+function into(e,force){const p=pane(e),t=box(seen(e)),r=t.getBoundingClientRect(),q=p.getBoundingClientRect();
+  if(force||r.top<q.top+36||r.bottom>q.bottom)p.scrollTop+=r.top-q.top-Math.max(40,(q.height-r.height)/2)}
+function reveal(e){for(let p=e.parentElement;p;p=p.parentElement)if(p.classList.contains('sec'))p.classList.remove('closed');mer()}
+function go(e){reveal(e);into(e,true);draw()}
+function pick(e){sel=e;hov=null;if(e){const o=others(e),q=o.length&&pane(o[0][0]).getBoundingClientRect();
+  if(o.length&&!o.some(([n])=>{const r=box(seen(n)).getBoundingClientRect();return r.top>=q.top+36&&r.bottom<=q.bottom}))into(o[0][0],true)}tell();draw()}
+function level(v){
+  document.body.classList.toggle('lv1',v==1);
+  for(const s of secs){const id=s._id,d1=s.classList.contains('d1');
+    s.classList.toggle('closed',v==1?id!='§5':v==2?!(id=='§5'||/^R\d\d$/.test(id)||id=='§9'||/^t:TD-\d\d$/.test(id)||s.classList.contains('cm')):false)}
+  document.querySelectorAll('#levels button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v==v));
+  L.scrollTop=R.scrollTop=0;mer();draw();
+}
+// 다이어그램은 펼쳐졌을 때만 그린다. 라이브러리를 못 받으면 원문 코드를 그대로 둔다
+let lib,busy=0,mid=0;
+async function mer(){
+  if(busy)return;busy=1;
+  try{for(let d;d=[...document.querySelectorAll('.mm')].find(x=>!x._done&&x.offsetParent);){
+    d._done=1;
+    lib=lib||new Promise((ok,no)=>{const s=el('script');s.src='https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js';s.onload=()=>{mermaid.initialize({startOnLoad:false,theme:matchMedia('(prefers-color-scheme:dark)').matches?'dark':'neutral'});ok()};s.onerror=no;document.head.append(s)});
+    await lib;const r=await mermaid.render('mm'+(mid++),d._src);d.innerHTML=r.svg;draw();
+  }}catch(e){console.warn('mermaid',e)}
+  busy=0;
+}
+for(const p of [L,R]){
+  p.addEventListener('scroll',draw,{passive:true});
+  p.addEventListener('click',ev=>{
+    const f=ev.target.closest('.fold');if(f){f.closest('.sec').classList.toggle('closed');mer();draw();return}
+    const r=ev.target.closest('.ref');if(r){pick(nodes[r.dataset.go]);go(nodes[r.dataset.go]);return}
+    if(String(getSelection()))return;
+    const h=ev.target.closest('.head'),n=h?h.parentNode:ev.target.closest('.n:not(.sec)');if(n)pick(n==sel?null:n)});
+  p.addEventListener('mouseover',ev=>{const h=ev.target.closest('.head'),n=h?h.parentNode:ev.target.closest('.n:not(.sec)');if(!sel&&n!=hov){hov=n;draw()}});
+  p.addEventListener('mouseleave',()=>{if(hov){hov=null;draw()}});
+}
+document.querySelectorAll('.head').forEach(h=>{h.tabIndex=0;h.addEventListener('keydown',e=>{if(e.target==h&&(e.key=='Enter'||e.key==' ')){e.preventDefault();h.click()}})});
+$('#levels').onclick=e=>{if(e.target.dataset.v)level(e.target.dataset.v)};
+for(const k of 'ctm')$('#k-'+k).onchange=draw;
+addEventListener('keydown',e=>{if(e.key=='Escape')pick(null)});
+const ro=new ResizeObserver(draw);ro.observe(svg);document.querySelectorAll('.pane>section').forEach(s=>ro.observe(s));
+tell();level(1);
+}
+</script>
+</body>
+</html>
