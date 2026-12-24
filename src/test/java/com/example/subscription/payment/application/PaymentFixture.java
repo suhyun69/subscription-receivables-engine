@@ -24,6 +24,7 @@ import com.example.subscription.finance.application.port.OperationContext;
 import com.example.subscription.finance.application.port.Operations;
 import com.example.subscription.finance.application.port.Settlement;
 import com.example.subscription.payment.adapter.pg.FakePaymentProvider;
+import com.example.subscription.payment.adapter.pg.FakePaymentProvider.Behavior;
 import com.example.subscription.payment.application.port.CollectionSchedule;
 import com.example.subscription.payment.application.port.PaymentProvider.ChargeRequest;
 import com.example.subscription.payment.application.port.PaymentProvider.Result;
@@ -61,6 +62,8 @@ abstract class PaymentFixture {
     PaymentMethodService methods;
     @Autowired
     CustomerPaymentService payments;
+    @Autowired
+    LostPaymentService lostPayments;
     @Autowired
     CollectionOperationService desk;
     @Autowired
@@ -205,6 +208,14 @@ abstract class PaymentFixture {
     String subscriptionStatus(ReceivableId id) {
         return jdbc.sql("SELECT status FROM subscriptions WHERE id = ?").param(receivables.get(id).subscriptionId().value())
                 .query(String.class).single();
+    }
+
+    static List<Behavior> times(int count, Behavior behavior) {
+        return java.util.Collections.nCopies(count, behavior);
+    }
+
+    void willRespond(List<Behavior> behaviors) {
+        provider.willRespond(behaviors.toArray(Behavior[]::new));
     }
 
     static String key() {

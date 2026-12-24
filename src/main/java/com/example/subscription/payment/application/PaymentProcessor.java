@@ -79,6 +79,16 @@ public class PaymentProcessor {
         each(store::idleCases, ReceivableId::value, transactions::closeIfFinished);
     }
 
+    /**
+     * 수단이 바뀌지 않은 채 마지막 재시도일이 지난 미수의 이용을 정지한다(Q46). 결제 요청이 막혀 있으면 하지 않는다.
+     * 복원한 뒤라면 이미 받은 결제가 사라져 미수로 보일 수 있고, 풀린 뒤에 실행해도 정지할 것은 그대로 남아 있다.
+     */
+    public void suspendUnpaidWaitingForMethod() {
+        if (gate.isOpen()) {
+            each(store::casesNeedingMethod, ReceivableId::value, transactions::suspendIfMethodWaitOver);
+        }
+    }
+
     void collect(ReceivableId id) {
         AttemptId attempt = transactions.prepare(id).attempt();
         if (attempt != null) {
@@ -146,7 +156,7 @@ public class PaymentProcessor {
     }
 
     /** 결제사가 예외를 던져도 처리됐을 수 있으므로 실패가 아니라 모르는 것이다(R04-01). */
-    private static Result ask(Supplier<Result> call) {
+    static Result ask(Supplier<Result> call) {
         try {
             return call.get();
         } catch (RuntimeException e) {
