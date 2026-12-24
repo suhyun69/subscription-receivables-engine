@@ -146,6 +146,15 @@ public class OperationRunner implements Operations {
                 .param(customerId.value()).query(UUID.class).optional();
     }
 
+    /** 모든 거래는 저장 시각을 정하기 전에 마감 상태를 공유로 잠근다. 배타로 잠갔다가 바로 놓으면 앞선 거래가 모두 끝나 있다. */
+    @Override
+    public void awaitAllInProgress() {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("트랜잭션 안에서 기다리면 끝날 때까지 모든 거래가 멈춘다");
+        }
+        jdbc.sql("SELECT id FROM posting_gate WHERE id = 1 FOR UPDATE").query(Integer.class).single();
+    }
+
     private String previousResult(String scope, String key, String hash) {
         record Previous(String payloadHash, String result) {
         }

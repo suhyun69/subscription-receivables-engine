@@ -28,4 +28,12 @@ public interface Operations {
      * 끝나는 거래의 저장 시각은 부른 때보다 앞서지 않는다. 저장 시각으로 과거를 조회하기 직전에 부른다(R08-03).
      */
     void awaitInProgress(CustomerId customerId);
+
+    /**
+     * 모든 고객의 진행 중인 거래가 끝날 때까지 기다린다. 여러 고객의 과거 합계를 저장 시각으로 조회하기 직전에 부른다(R08-03).
+     *
+     * <p>기다리는 동안 새 거래도 시작하지 못하므로 고객 하나를 조회할 때는 {@link #awaitInProgress}를 쓴다.
+     * 트랜잭션 안에서는 부를 수 없다. 오래 걸리는 거래가 있으면 락 대기 초과로 실패하며, 그때는 답하지 말고 다시 요청받는다.
+     */
+    void awaitAllInProgress();
 }

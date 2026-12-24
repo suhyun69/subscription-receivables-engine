@@ -203,6 +203,40 @@ class OperationRunnerTest {
         assertThat(count("financial_operations")).isEqualTo(2);
     }
 
+    @Test
+    @TlaInvariant("R08.R08_03_PastAnswerStable")
+    void R08_03_여러_고객을_조회하기_전에_진행_중인_거래를_모두_기다린다() throws Exception {
+        var started = new CountDownLatch(2);
+        var finish = new CountDownLatch(1);
+        var running = IntStream.range(0, 2).mapToObj(i -> CompletableFuture.runAsync(() -> run(
+                new OperationCommand(OperationType.ALLOCATE, "key-" + i, "내용", KIM, CustomerId.newId(), null, null),
+                context -> {
+                    audit(context);
+                    started.countDown();
+                    await(finish);
+                }))).toList();
+        await(started);
+        var saved = CompletableFuture.supplyAsync(() -> {
+            operations.awaitAllInProgress();
+            return count("financial_operations");
+        });
+        awaitLockWait();
+        assertThat(saved).isNotDone();
+        finish.countDown();
+        assertThat(saved.get(10, TimeUnit.SECONDS)).isEqualTo(2);
+        for (var operation : running) {
+            operation.get(10, TimeUnit.SECONDS);
+        }
+        // 잠금을 놓았으므로 다음 거래가 막히지 않는다.
+        run(command(KIM, "next", "내용"), this::audit);
+    }
+
+    @Test
+    void 거래_안에서는_모든_거래를_기다릴_수_없다() {
+        assertThatThrownBy(() -> run(command(KIM, "key", "내용"), context -> operations.awaitAllInProgress()))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
     /** 기다리기 전에 정한 시각으로 저장하면, 이미 답한 어제의 잔액이 바뀐다. */
     @Test
     @TlaInvariant("R08.R08_03_PastAnswerStable")
