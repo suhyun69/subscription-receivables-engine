@@ -90,7 +90,7 @@ class CreditTest extends AdjustmentFixture {
     }
 
     @Test
-    @TlaInvariant({"R07.R07_03_ReleasedMoneyStays", "R07.R07_06_ReversalWithinOriginal"})
+    @TlaInvariant({"R07.R07_03_ReleasedMoneyStays", "R07.R07_06_ReversalWithinOriginal", "R07.BalanceNotNegative"})
     void R07_03_R07_06_상각을_먼저_되돌리고_모자라는_만큼만_충당을_푼다() {
         ReceivableId id = issued(10_000);
         ReceiptId receipt = paid(id, 6_000, 6_000);

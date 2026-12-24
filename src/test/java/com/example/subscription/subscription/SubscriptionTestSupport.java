@@ -9,12 +9,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-import com.example.subscription.billing.application.port.BillingCycle;
-import com.example.subscription.billing.application.port.CyclePlan;
 import com.example.subscription.common.BusinessException;
 import com.example.subscription.common.ErrorCode;
 import com.example.subscription.common.Money;
-import com.example.subscription.common.ServicePeriod;
 import com.example.subscription.common.id.CustomerId;
 import com.example.subscription.common.id.CycleId;
 import com.example.subscription.common.id.PlanVersionId;
@@ -39,12 +36,10 @@ import com.example.subscription.subscription.application.SubscriptionService.New
 import com.example.subscription.subscription.application.port.Subscription;
 import com.example.subscription.subscription.application.port.SubscriptionCommands;
 import com.example.subscription.subscription.application.port.SubscriptionQueries;
-import com.example.subscription.testing.FakePorts.FakeBillingQueries;
 import com.example.subscription.testing.IntegrationTest;
 import com.example.subscription.testing.MutableClock;
 import com.example.subscription.testing.TestData;
 import org.junit.jupiter.api.BeforeEach;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
@@ -75,8 +70,6 @@ abstract class SubscriptionTestSupport {
     JdbcClient jdbc;
     @Autowired
     MutableClock clock;
-    @Autowired
-    ObjectProvider<FakeBillingQueries> fakeBilling;
 
     PlanVersionId basic;
     PolicyVersionId billingPolicy;
@@ -106,9 +99,6 @@ abstract class SubscriptionTestSupport {
         LocalDate start = subscription.nextServiceStart();
         int number = subscription.nextCycleNumber();
         CycleId cycle = data.finalizedCycle(id, number, start, end);
-        var period = new ServicePeriod(start, end);
-        fakeBilling.ifAvailable(billing -> billing.add(new BillingCycle(cycle, id,
-                new CyclePlan(number, period, period, false, start, start.plusDays(7), start), null, start, 0)));
         inOperation(OperationType.FINALIZE_CYCLE, OPERATOR, context -> commands.advanceCycle(context, id, number, end));
         clock.advance(Duration.ofSeconds(1));
         return cycle;

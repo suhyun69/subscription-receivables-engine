@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 현재 상태
 
-구독 청구 및 채권 관리 서비스. 문서, TLA+ 명세(`spec/`), 공통 계약(스키마와 모듈 인터페이스)까지 있고 업무 모듈은 `docs/plan.md`의 단계대로 구현한다. 모든 모듈이 병합되기 전에는 애플리케이션이 시작되지 않고 테스트로만 실행한다.
+구독 청구 및 채권 관리 서비스. `docs/plan.md`의 모든 단계를 구현했다. 실행 방법과 설정, 복원 절차, 아직 없는 외부 연결은 `README.md`에 있다. 실제 결제사는 없고 가짜 결제사(`PAYMENT_PROVIDER=fake`)로만 실행한다.
 
 ## 명령
 
@@ -13,6 +13,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ./gradlew test
 ./gradlew test --tests '*SchemaConstraintTest'
 ./gradlew test --tests 'com.example.subscription.finance.*'
+
+# 띄운 앱에 HTTP로 요청하는 검수 시나리오(UAT-01~18)
+./gradlew test --tests '*AcceptanceTest'
+
+# 로컬 DB와 앱
+docker compose up -d --wait
+RECOVERY_EPOCH=0 PAYMENT_PROVIDER=fake ./gradlew bootRun
+
+# 액션, 불변식, 규칙과 코드의 대응을 확인하고 docs/spec-mapping.md를 다시 만든다
+UPDATE_SPEC_MAPPING=1 ./gradlew test --tests '*SpecMappingTest'
 
 # docs에서 버전이 가장 높은 PRD와 TDD로 docs/prd-tdd-map.html을 다시 만든다
 node tools/prd-tdd-map/build.js
@@ -32,6 +42,7 @@ spec/tlc.sh -v R07_bad_noreserve   # 반례까지 출력
 - `docs/subscription-receivables-tdd-v*.md`: 기술설계서. 설계 `TD-xx`, 불변식 `INV-xx`(TD-13), 테스트 `T-xx`(TD-18), 정책 결정 `DEC-xx`(TD-02). `DEC`의 `OPEN`·`PROPOSED` 표시는 TDD 작성 당시의 것이다. 정책은 `docs/requirements.md`의 "정한 것"을 따른다.
 - TDD의 `[PRD:Rxx-xx]` 코멘트와 부록 A 추적표(RTM)의 "관련 설계" 열은 양방향으로 일치해야 한다. 한쪽을 고치면 다른 쪽도 고친다.
 - `docs/prd-tdd-map.html`은 생성물이다. 화면은 `tools/prd-tdd-map/template.html`을 고치고 다시 빌드한다. 연결선은 TDD의 코멘트, `TD-xx.` 절 제목, 표의 `PRD` 열, `docs/requirements.md`의 규칙 표·`(사용자 결정, Qxx)`·"설계와 연결" 표, `docs/architecture.md`의 "정한 것" 표를 읽어 그리므로 표기를 바꾸면 선이 빠진다.
+- `docs/spec-mapping.md`는 생성물이다. 명세, 애너테이션, 규칙 이름의 테스트를 바꾸면 다시 만든다. 다르면 `SpecMappingTest`가 실패한다.
 - `docs/templates/`: 단계별 산출물(`docs/requirements.md`, `docs/architecture.md`, `docs/plan.md`)의 형식.
 
 ## 설계의 큰 그림
@@ -70,6 +81,7 @@ spec/tlc.sh -v R07_bad_noreserve   # 반례까지 출력
 
 - 명세의 액션 하나를 메서드나 DB 트랜잭션 하나에 대응시키고 `@TlaAction`을 붙인다. 변수와 상수에는 `@TlaVariable`, `@TlaConstant`를 붙인다.
 - 불변식마다 동작을 확인하는 테스트를 쓰고 `@TlaInvariant`를 붙인다.
+- 테스트에서는 주기 작업이 돌지 않는다. 필요한 작업을 직접 부른다.
 - 코드가 명세와 다르게 동작해야 하면 코드를 쓰지 말고 보고한다. 명세를 먼저 고친다.
 
 ## 병렬 작업

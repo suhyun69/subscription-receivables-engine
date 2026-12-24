@@ -19,7 +19,7 @@ import org.springframework.test.context.junit.jupiter.SpringExtension;
 
 /**
  * 실제 PostgreSQL과 애플리케이션 전체를 쓰는 테스트. 테스트마다 DB를 비우고 시계를 처음으로 돌린다.
- * 병합되지 않은 모듈은 {@link FakePorts}가 대신한다.
+ * 주기 작업은 돌지 않으므로 필요한 작업을 직접 부른다. 외부 결제사만 가짜다.
  */
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
@@ -44,7 +44,8 @@ public @interface IntegrationTest {
                     "spring.flyway.password=" + TestPostgres.ownerPassword(),
                     "spring.flyway.placeholders.app_role=" + TestPostgres.APP_USER,
                     "receivables.recovery-epoch=0",
-                    "receivables.payment-provider=fake").applyTo(context);
+                    "receivables.payment-provider=fake",
+                    "receivables.scheduling=false").applyTo(context);
             // 먼저 등록해 두면 운영용 시계가 만들어지지 않는다.
             context.getBeanFactory().registerSingleton("clock", new MutableClock());
         }

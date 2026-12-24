@@ -14,6 +14,14 @@ spring:
     password: ${DB_OWNER_PASSWORD:local-owner}
     placeholders:
       app_role: ${DB_USER:receivables_app}
+  task:
+    scheduling:
+      # 외부 호출이 늦어져도 다른 주기 작업이 밀리지 않게 한다.
+      pool.size: 4
+      # 끝낼 때 하던 작업을 마친다. 도중에 죽어도 다음 실행이 이어서 한다.
+      shutdown:
+        await-termination: true
+        await-termination-period: 30s
   security:
     oauth2:
       resourceserver:
@@ -24,3 +32,5 @@ receivables:
   # 백업에서 복원할 때마다 올리는 번호. DB에 저장된 번호와 다르면 결제와 환불 요청이 나가지 않는다.
   # 빠뜨리면 시작하지 않도록 기본값을 두지 않는다.
   recovery-epoch: ${RECOVERY_EPOCH}
+  # fake면 가짜 결제사를 쓴다. 실제 결제사는 PaymentProvider를 빈으로 구현해 연결한다. 어느 쪽도 없으면 시작하지 않는다.
+  payment-provider: ${PAYMENT_PROVIDER:}

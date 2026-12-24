@@ -277,6 +277,51 @@ class SchemaConstraintTest {
         rejectsState("23001", () -> run("UPDATE subscriptions SET status = 'ACTIVE' WHERE id = '%s'", SUBSCRIPTION));
     }
 
+    @Test
+    void 취소된_수납만_같은_거래로_한_번_다시_등록한다() throws SQLException {
+        rejects("ck_receipt_replaces", () -> receiptAgain(id(30), RECEIPT, "txn-1"));
+        returned(id(31), "CANCELLATION", "RECEIPT_REVERSAL", RECEIPT);
+        rejects("ck_receipt_replaces", () -> receiptAgain(id(30), RECEIPT, "txn-2"));
+        rejects("uq_receipt_txn", () -> receipt(id(30), "NULL", "txn-1"));
+        receiptAgain(id(30), RECEIPT, "txn-1");
+        rejects("uq_receipt_replaces", () -> receiptAgain(id(32), RECEIPT, "txn-1"));
+    }
+
+    @Test
+    void 수납_취소의_기록은_그_수납을_가리킨다() {
+        rejects("ck_receipt_reversal", () -> returned(id(31), "CANCELLATION", "RECEIPT_REVERSAL", "다른 번호"));
+        rejects("ck_receipt_reversal", () -> returned(id(31), "CHARGEBACK", "RECEIPT_REVERSAL", RECEIPT));
+    }
+
+    @Test
+    void 반영하지_못한_차지백은_거래마다_하나이고_처리만_기록할_수_있다() throws SQLException {
+        heldReturn(id(31), "cb-1");
+        rejects("uq_held_return_txn", () -> heldReturn(id(32), "cb-1"));
+        // 처리와 그 거래는 함께 남는다.
+        rejectsState("23514", () -> run("UPDATE held_returns SET resolution = 'RELEASE'"));
+        rejectsState("42501", () -> run("UPDATE held_returns SET amount = 1"));
+        run("UPDATE held_returns SET resolution = 'RELEASE', resolution_operation_id = '%s'", OPERATION);
+    }
+
+    @Test
+    void 송금한_환불은_결제사에_보내지_않고_증빙이_있어야_확정된다() throws SQLException {
+        refund(id(31), "MANUAL_TRANSFER");
+        rejects("ck_refund_manual", () -> run("UPDATE refunds SET status = 'DISPATCHING', dispatched_at = now()"));
+        rejects("ck_refund_manual", () -> run(
+                "UPDATE refunds SET status = 'SUCCEEDED', provider_txn_id = 't', resolved_at = now()"));
+        run("UPDATE refunds SET status = 'SUCCEEDED', provider_txn_id = 't', proof_ref = 'p', resolved_at = now()");
+    }
+
+    @Test
+    void 결제수단이_없는_시도는_다시_등록한_성공뿐이다() throws SQLException {
+        String insert = "INSERT INTO payment_attempts (id,receivable_id,customer_id,attempt_no,amount,provider,provider_request_key,"
+                + "kind,prepared_at,status,dispatched_at,provider_txn_id,receipt_id,resolved_at)"
+                + " VALUES ('" + id(31) + "','" + RECEIVABLE + "','" + CUSTOMER + "',1,1000,'fake','k',";
+        rejects("ck_recovered_attempt", () -> run(insert + "'AUTOMATIC',now(),'SUCCEEDED',now(),'t','" + RECEIPT + "',now())"));
+        rejects("ck_recovered_attempt", () -> run(insert + "'RECOVERED',now(),'PREPARED',NULL,NULL,NULL,NULL)"));
+        run(insert + "'RECOVERED',now(),'SUCCEEDED',now(),'t','" + RECEIPT + "',now())");
+    }
+
     /** 권한이 없으면 42501이다. */
     @ParameterizedTest
     @ValueSource(strings = {
@@ -285,7 +330,8 @@ class SchemaConstraintTest {
             "UPDATE allocations SET amount = 1", "UPDATE receipts SET gross = 1", "UPDATE audit_logs SET reason = 'x'",
             "UPDATE financial_operations SET reason = 'x'", "UPDATE payment_attempts SET amount = 1",
             "UPDATE refunds SET amount = 1", "UPDATE approval_requests SET proposal = '{}'", "UPDATE outbox_events SET payload = '{}'",
-            "UPDATE close_periods SET closed_by = 'x'", "INSERT INTO posting_gate VALUES (1, '2026-01-01')"})
+            "UPDATE close_periods SET closed_by = 'x'",
+            "UPDATE payment_attempts SET kind = 'DIRECT'", "UPDATE receipts SET replaces_receipt_id = NULL", "INSERT INTO posting_gate VALUES (1, '2026-01-01')"})
     void 확정된_기록은_고칠_권한이_없다(String sql) {
         rejectsState("42501", () -> run(sql));
     }
@@ -365,6 +411,25 @@ class SchemaConstraintTest {
     private void receipt(String id, String customer, String txn) throws SQLException {
         run("INSERT INTO receipts (id,customer_id,method,source,source_account,external_txn_id,proof_ref,received_at,gross,operation_id,recorded_at)"
                 + " VALUES ('%s',%s,'CARD','fake','m','%s','p',now(),10000,'%s',now())", id, customer, txn, OPERATION);
+    }
+
+    private void receiptAgain(String id, String replaced, String txn) throws SQLException {
+        run("INSERT INTO receipts (id,method,source,source_account,external_txn_id,proof_ref,received_at,gross,operation_id,recorded_at,"
+                + "replaces_receipt_id) VALUES ('%s','CARD','fake','m','%s','p',now(),10000,'%s',now(),'%s')", id, txn, OPERATION, replaced);
+    }
+
+    private void returned(String id, String kind, String source, String txn) throws SQLException {
+        run("INSERT INTO receipt_returns VALUES ('%s','%s','%s',1000,'%s','%s',NULL,'%s',now(),now())",
+                id, RECEIPT, kind, source, txn, OPERATION);
+    }
+
+    private void heldReturn(String id, String txn) throws SQLException {
+        run("INSERT INTO held_returns VALUES ('%s','%s','CHARGEBACK',20000,'fake','%s',now(),'%s')", id, RECEIPT, txn, OPERATION);
+    }
+
+    private void refund(String id, String provider) throws SQLException {
+        run("INSERT INTO refunds (id,receipt_id,customer_id,amount,status,provider,provider_request_key,approval_id,reason,requested_at)"
+                + " VALUES ('%s','%s','%s',1000,'REQUESTED','%s','r-1','%s','사유',now())", id, RECEIPT, CUSTOMER, provider, APPROVAL);
     }
 
     private void allocation(String id, long amount, String reverses) throws SQLException {
