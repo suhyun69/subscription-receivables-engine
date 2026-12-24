@@ -49,6 +49,11 @@ class DatabaseReceivableQueries implements ReceivableQueries {
     }
 
     @Override
+    public boolean exists(ReceivableId id) {
+        return !find("WHERE id = ?", id.value()).isEmpty();
+    }
+
+    @Override
     public Optional<Receivable> findByCycle(CycleId cycleId) {
         return find("WHERE cycle_id = ?", cycleId.value()).stream().findFirst();
     }

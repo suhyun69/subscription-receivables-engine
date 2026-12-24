@@ -8,6 +8,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -64,6 +65,23 @@ class ForcedReturnTest extends RefundFixture {
                 .param(receivables.get(receivable).subscriptionId().value()).query(String.class).single()).isEqualTo("ACTIVE");
         assertThat(jdbc.sql("SELECT kind FROM receipt_returns").query(String.class).single()).isEqualTo(type);
         assertThat(events("RECEIVABLE_REOPENED")).hasSize(1);
+    }
+
+    /** R08_bad_cancelbefore의 순서: 충당은 채권이 생긴 날에 들어갔는데 차지백은 그보다 먼저 일어났다. */
+    @Test
+    @TlaInvariant("R08.R08_05_CancelNotBeforeAllocation")
+    void R08_05_차지백이_충당보다_먼저_일어났어도_충당_취소는_원래_충당보다_앞서지_않는다() {
+        clock.moveTo(LocalDate.of(2026, 3, 5));
+        ReceivableId receivable = scenario.opened(customer, 10_000);
+        paid("pg-1", 10_000, receivable);
+        clock.moveTo(LocalDate.of(2026, 3, 10));
+        chargeback("pg-1", "cb-1", 10_000);
+
+        assertThat(receivables.movements(receivable)).extracting(movement -> movement.postingDate().getDayOfMonth())
+                .containsExactly(5, 5, 5);
+        assertThat(receivables.balanceAsOf(receivable, LocalDate.of(2026, 3, 4), clock.instant()).zero()).isTrue();
+        assertThat(jdbc.sql("SELECT DISTINCT posting_date::text FROM receipt_movements WHERE kind = 'UNALLOCATE'")
+                .query(String.class).single()).isEqualTo("2026-03-05");
     }
 
     @Test

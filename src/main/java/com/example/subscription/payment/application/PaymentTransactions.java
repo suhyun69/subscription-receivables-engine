@@ -28,6 +28,7 @@ import com.example.subscription.finance.application.port.OperationContext;
 import com.example.subscription.finance.application.port.OperationType;
 import com.example.subscription.finance.application.port.Operations;
 import com.example.subscription.finance.application.port.Settlement;
+import com.example.subscription.payment.application.LostPaymentService.LostKey;
 import com.example.subscription.payment.application.port.FailureClass;
 import com.example.subscription.payment.application.port.PaymentProvider;
 import com.example.subscription.payment.application.port.PaymentProvider.Result;
@@ -422,26 +423,32 @@ class PaymentTransactions {
      * 복원으로 사라진 결제를 결제사에서 확인한 대로 수납으로 등록한다(Q48). 시도가 남아 있으면 그 결과로 반영하고,
      * 시도까지 사라졌으면 다시 만든다. 같은 순번을 다시 쓰지 않아야 다음 결제가 새 요청이 된다.
      *
-     * @param attemptNo 결제 요청 번호의 순번
+     * @param lost     사라진 결제의 요청 번호. 채권까지 사라졌으면 이 채권의 번호가 아니다(Q56)
+     * @param proofRef 그때 이 채권의 결제라는 증빙
      * @return 새로 등록했는가. 거짓이면 이미 수납에 반영돼 있다
      */
     @TlaAction("R08.RegisterLost")
-    boolean registerLost(ReceivableId id, int attemptNo, Result.Succeeded result, String reason, String operationKey, Actor actor) {
-        record Request(UUID receivableId, int attemptNo, String txnId, Money amount, Instant occurredAt) {
+    boolean registerLost(ReceivableId id, LostKey lost, Result.Succeeded result, String proofRef, String reason,
+            String operationKey, Actor actor) {
+        record Request(UUID receivableId, String lost, String txnId, Money amount, Instant occurredAt, String proofRef) {
         }
         record Registered(boolean created) {
         }
-        String requestKey = requestKey(id, attemptNo);
+        String requestKey = lost.toString();
         var command = new OperationCommand(OperationType.RESOLVE_PAYMENT, operationKey,
-                new Request(id.value(), attemptNo, result.txnId(), result.amount(), result.occurredAt()), actor,
+                new Request(id.value(), requestKey, result.txnId(), result.amount(), result.occurredAt(), proofRef), actor,
                 store.collectionCase(id).customerId(), BusinessTime.dateOf(result.occurredAt()), reason);
-        var evidence = new Evidence(result, actor, operationKey, "결제사 조회 " + requestKey, reason);
+        String proof = "결제사 조회 " + requestKey + (proofRef == null || proofRef.isBlank() ? "" : ", " + proofRef);
+        var evidence = new Evidence(result, actor, operationKey, proof, reason);
         try {
             return operations.execute(command, Registered.class, context -> {
                 PaymentAttempt known = store.findAttempt(provider.code(), requestKey).orElse(null);
                 if (known == null) {
-                    recover(context, id, attemptNo, result, evidence);
+                    recover(context, id, lost, result, evidence);
                     return new Registered(true);
+                }
+                if (!known.receivableId().equals(id)) {
+                    throw new BusinessException(ErrorCode.INVALID_STATE, "이미 다른 채권에 등록한 결제다");
                 }
                 switch (alreadyKnown(known, result)) {
                     case APPLIED -> succeed(context, known, result, evidence);
@@ -456,11 +463,15 @@ class PaymentTransactions {
     }
 
     /** 누락은 대사가 차이 건으로 다루므로 여기서 따로 만들지 않는다. */
-    private void recover(OperationContext context, ReceivableId id, int attemptNo, Result.Succeeded result, Evidence evidence) {
+    private void recover(OperationContext context, ReceivableId id, LostKey lost, Result.Succeeded result, Evidence evidence) {
         CollectionCase collection = store.collectionCase(id);
         ReceiptId receipt = settle(context, id, collection.customerId(), result, evidence.proofRef());
+        // 사라진 채권의 순번은 이 채권의 순번이 아니다. 그렇게 등록한 결제가 먼저 쓴 순번도 다시 쓸 수 없다.
+        boolean usable = lost.receivableId().equals(id)
+                && store.attemptsOf(id).stream().noneMatch(attempt -> attempt.attemptNo() == lost.attemptNo());
+        int attemptNo = usable ? lost.attemptNo() : store.nextAttemptNo(id);
         PaymentAttempt attempt = PaymentAttempt.recovered(id, collection.customerId(), attemptNo, provider.code(),
-                requestKey(id, attemptNo), result.amount(), result.txnId(), receipt, result.occurredAt(), context.recordedAt());
+                lost.toString(), result.amount(), result.txnId(), receipt, result.occurredAt(), context.recordedAt());
         store.insert(context, "PAYMENT_RECOVERED", attempt);
         publishSuccess(context, attempt, result.amount());
         continueAfterSuccess(context, attempt, true);

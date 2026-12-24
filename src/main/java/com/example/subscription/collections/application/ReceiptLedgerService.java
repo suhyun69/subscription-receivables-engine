@@ -1,5 +1,6 @@
 package com.example.subscription.collections.application;
 
+import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -145,7 +146,18 @@ class ReceiptLedgerService implements ReceiptLedger {
         if (amount.compareTo(original.effective()) > 0) {
             throw new BusinessException(ErrorCode.BALANCE_CHANGED, "취소할 금액이 남은 충당액보다 많다");
         }
-        return save(context, before, original.receivableId(), amount.negate(), id, reason, PostingDates.of(context));
+        return save(context, before, original.receivableId(), amount.negate(), id, reason, reversalDates(context, id));
+    }
+
+    /** 거래한 날이되 원래 충당보다 앞서지 않는다(Q55). 차지백은 충당을 기록한 날보다 먼저 일어났을 수 있다. */
+    private PostingDates reversalDates(OperationContext context, AllocationId original) {
+        LocalDate allocated = receipts.datesOf(original).postingDate();
+        // 거래의 귀속일은 이미 마감 뒤의 열린 날짜이고 충당의 귀속일이 더 늦으면 그날도 열려 있다.
+        return new PostingDates(later(context.occurredOn(), allocated), later(context.postingDate(), allocated));
+    }
+
+    private static LocalDate later(LocalDate one, LocalDate other) {
+        return one.isAfter(other) ? one : other;
     }
 
     /** 충당이나 취소 한 줄을 추가하고 수납의 충당액을 같은 거래에서 고친다. 채권의 충당액은 부르는 쪽이 고친다. */

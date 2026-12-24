@@ -2,8 +2,10 @@ package com.example.subscription.collections.application;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 
 import com.example.subscription.collections.application.port.Allocation;
@@ -12,6 +14,7 @@ import com.example.subscription.collections.application.port.Receipt;
 import com.example.subscription.collections.application.port.ReceiptLedger;
 import com.example.subscription.collections.application.port.ReceiptQueries;
 import com.example.subscription.common.BusinessException;
+import com.example.subscription.common.DailyBalance;
 import com.example.subscription.common.ErrorCode;
 import com.example.subscription.common.Money;
 import com.example.subscription.common.SqlTime;
@@ -98,6 +101,34 @@ class ReceiptRepository implements ReceiptQueries {
     @TlaVariable("R05.rows")
     public List<Allocation> allocationsOf(ReceiptId receiptId) {
         return allocations("WHERE a.receipt_id = ? ORDER BY a.seq", receiptId.value());
+    }
+
+    @Override
+    public PostingDates datesOf(AllocationId id) {
+        return jdbc.sql("SELECT occurred_on, posting_date FROM receipt_movements WHERE allocation_id = ?").param(id.value())
+                .query((row, number) -> new PostingDates(row.getObject("occurred_on", LocalDate.class),
+                        row.getObject("posting_date", LocalDate.class))).single();
+    }
+
+    @Override
+    public LocalDate allocatableFrom(ReceiptId id, Money amount, LocalDate today) {
+        record Change(LocalDate postingDate, LocalDate occurredOn, String kind, Money amount) {
+        }
+        // 변동의 부호는 묶인 금액을 뺀 기준이다. 미충당액은 반환 기록의 금액으로 구한다.
+        List<Change> movements = jdbc.sql("""
+                SELECT m.posting_date, m.occurred_on, m.kind, coalesce(-r.amount, m.amount) AS amount
+                FROM receipt_movements m LEFT JOIN receipt_returns r ON r.id = m.return_id
+                WHERE m.receipt_id = ? AND m.kind IN ('RECEIVE', 'ALLOCATE', 'UNALLOCATE', 'RETURN')""").param(id.value())
+                .query((row, number) -> new Change(row.getObject("posting_date", LocalDate.class),
+                        row.getObject("occurred_on", LocalDate.class), row.getString("kind"), Money.won(row.getLong("amount"))))
+                .list();
+        var changes = new TreeMap<LocalDate, Money>();
+        movements.forEach(change -> changes.merge(change.postingDate(), change.amount(), Money::plus));
+        LocalDate first = DailyBalance.coveredSince(changes, amount, today);
+        // 입금일이 마감돼 다음 열린 날짜에 넣은 수납이면, 충당도 입금일에 일어난 것으로 보고 마감에 따라 옮긴다.
+        Change received = movements.stream().filter(change -> change.kind().equals(MovementKind.RECEIVE.name())).findFirst()
+                .orElseThrow();
+        return first.equals(received.postingDate()) ? received.occurredOn() : first;
     }
 
     @Override

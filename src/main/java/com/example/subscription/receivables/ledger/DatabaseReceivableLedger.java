@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.TreeMap;
 
 import com.example.subscription.common.BusinessException;
+import com.example.subscription.common.DailyBalance;
 import com.example.subscription.common.ErrorCode;
 import com.example.subscription.common.Money;
 import com.example.subscription.common.SqlTime;
@@ -104,27 +105,14 @@ class DatabaseReceivableLedger implements ReceivableLedger {
     }
 
     @Override
-    public PostingDates allocationDates(OperationContext context, ReceivableId id, Money amount, LocalDate receivedOn) {
+    public PostingDates allocationDates(OperationContext context, ReceivableId id, Money amount, LocalDate from) {
         context.requireCustomer(queries.get(id).customerId());
         LocalDate today = context.today();
         var changes = new TreeMap<LocalDate, Money>();
-        for (Movement movement : queries.movements(id)) {
-            if (!movement.postingDate().isAfter(today)) {
-                changes.merge(movement.postingDate(), movement.amount(), Money::plus);
-            }
-        }
-        // 잔액은 귀속된 기록이 있는 날에만 바뀐다. 오늘부터 거슬러 올라가며 잔액이 모자란 날을 만나면 그 다음 날부터다.
-        LocalDate first = today;
-        Money balance = changes.values().stream().reduce(Money.ZERO, Money::plus);
-        for (var change : changes.descendingMap().entrySet()) {
-            if (balance.compareTo(amount) < 0) {
-                break;
-            }
-            first = change.getKey();
-            balance = balance.minus(change.getValue());
-        }
-        LocalDate from = receivedOn.isAfter(today) ? today : receivedOn;
-        LocalDate due = first.isAfter(from) ? first : from;
+        queries.movements(id).forEach(movement -> changes.merge(movement.postingDate(), movement.amount(), Money::plus));
+        LocalDate covered = DailyBalance.coveredSince(changes, amount, today);
+        LocalDate earliest = from.isAfter(today) ? today : from;
+        LocalDate due = covered.isAfter(earliest) ? covered : earliest;
         return new PostingDates(due, calendar.lockPostingDate(due));
     }
 

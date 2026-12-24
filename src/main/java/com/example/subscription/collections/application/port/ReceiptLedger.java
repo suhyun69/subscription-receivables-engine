@@ -40,7 +40,7 @@ public interface ReceiptLedger {
         return allocate(context, id, receivableId, amount, reason, PostingDates.of(context));
     }
 
-    /** 충당을 전부나 일부 취소한다. 남은 유효 금액을 넘으면 거부한다(R05-07). */
+    /** 충당을 전부나 일부 취소한다. 남은 유효 금액을 넘으면 거부한다(R05-07). 원래 충당보다 앞선 날에 귀속하지 않는다(Q55). */
     AllocationId reverseAllocation(OperationContext context, AllocationId id, Money amount, String reason);
 
     /** 환불을 요청하면서 금액을 묶는다(R07-08). */

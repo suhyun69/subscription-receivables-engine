@@ -45,8 +45,11 @@ class DunningController {
     record Reason(String reason) {
     }
 
-    /** @param paymentRequestKey 결제사에 있는 결제 요청 번호. {@code 채권번호-순번} */
-    record LostPayment(String paymentRequestKey, String reason) {
+    /**
+     * @param paymentRequestKey 결제사에 있는 결제 요청 번호. {@code 채권번호-순번}
+     * @param proofRef          채권까지 사라져 새 채권에 등록할 때의 증빙(Q56). 같은 채권이면 없어도 된다
+     */
+    record LostPayment(String paymentRequestKey, String proofRef, String reason) {
     }
 
     /** @param charged 출금됐는가. 아니면 거래 번호와 시각은 비운다 */
@@ -74,7 +77,7 @@ class DunningController {
     @PostMapping("/dunning-cases/{receivableId}/lost-payments")
     RegisteredPayment registerLost(@PathVariable UUID receivableId, @RequestHeader(REQUEST_KEY) String key,
             @RequestBody LostPayment body) {
-        return lostPayments.register(new ReceivableId(receivableId), body.paymentRequestKey(), body.reason(), key,
+        return lostPayments.register(new ReceivableId(receivableId), body.paymentRequestKey(), body.proofRef(), body.reason(), key,
                 currentActor.get());
     }
 

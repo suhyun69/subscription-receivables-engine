@@ -411,6 +411,40 @@ class SettlementServiceTest extends SettlementFixture {
         assertSameAllocationDates();
     }
 
+    /** R08_bad_cashignored의 순서: 충당을 풀어 다른 채권에 다시 충당한다. 푼 날 전에는 쓸 수 없던 돈이다. */
+    @Test
+    @TlaInvariant("R08.R08_05_AllocationKeepsPast")
+    void R08_05_충당을_풀어_다른_채권에_충당하면_푼_날에_귀속해_과거의_미충당액이_0보다_작아지지_않는다() {
+        ReceivableId wrong = scenario.opened(customer, 10_000);
+        ReceivableId right = scenario.opened(customer, 10_000);
+        ReceiptId receipt = deposit("txn", 10_000, wrong).state().receipt().id();
+        clock.moveTo(LocalDate.of(2026, 3, 10));
+        settlement.reverse(receipts.allocationsOf(receipt).getFirst().id(), null, "잘못 충당", key(), KIM);
+        clock.moveTo(LocalDate.of(2026, 3, 12));
+        allocate(receipt, right, 10_000);
+
+        assertThat(allocationDates()).containsExactlyInAnyOrder("2026-03-02", "2026-03-10");
+        assertThat(List.of(asOf(wrong, 9), asOf(right, 9), asOf(wrong, 10), asOf(right, 10)))
+                .containsExactly(0L, 10_000L, 10_000L, 0L);
+        assertPastUnallocatedNeverBelowZero(receipt);
+        assertSameAllocationDates();
+    }
+
+    /** 처음부터 남아 있던 만큼은 다른 충당을 푼 것과 상관없이 입금일에 넣는다. */
+    @Test
+    void 처음부터_미충당이던_금액은_나중에_충당해도_입금일에_귀속한다() {
+        ReceivableId first = scenario.opened(customer, 6_000);
+        ReceivableId second = scenario.opened(customer, 10_000);
+        ReceiptId receipt = deposit("txn", 10_000, first).state().receipt().id();
+        clock.moveTo(LocalDate.of(2026, 3, 10));
+        settlement.reverse(receipts.allocationsOf(receipt).getFirst().id(), null, "잘못 충당", key(), KIM);
+        allocate(receipt, second, 4_000);
+        allocate(receipt, second, 6_000);
+        assertThat(jdbc.sql("SELECT amount || ' ' || posting_date FROM allocations WHERE receivable_id = ? ORDER BY amount")
+                .param(second.value()).query(String.class).list()).containsExactly("4000 2026-03-02", "6000 2026-03-10");
+        assertPastUnallocatedNeverBelowZero(receipt);
+    }
+
     @ParameterizedTest
     @ValueSource(longs = {1, 2, 3, 4})
     @TlaInvariant({"R08.R08_05_PastNeverBelowZero", "R08.R08_05_NoAllocationBeforeOrigin"})
@@ -438,6 +472,13 @@ class SettlementServiceTest extends SettlementFixture {
 
     private long asOf(ReceivableId id, int dayOfMarch) {
         return receivables.balanceAsOf(id, LocalDate.of(2026, 3, dayOfMarch), clock.instant()).amount();
+    }
+
+    private void assertPastUnallocatedNeverBelowZero(ReceiptId id) {
+        for (int day = 1; day <= 31; day++) {
+            assertThat(jdbc.sql("SELECT coalesce(sum(amount), 0)::bigint FROM receipt_movements WHERE receipt_id = ? AND posting_date <= ?")
+                    .params(id.value(), LocalDate.of(2026, 3, day)).query(Long.class).single()).as("3월 " + day + "일").isNotNegative();
+        }
     }
 
     private void assertPastNeverBelowZero(ReceivableId id) {

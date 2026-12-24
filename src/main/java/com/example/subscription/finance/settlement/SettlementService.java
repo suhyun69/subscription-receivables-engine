@@ -26,7 +26,6 @@ import com.example.subscription.finance.application.port.OperationType;
 import com.example.subscription.finance.application.port.Operations;
 import com.example.subscription.finance.application.port.PostingDates;
 import com.example.subscription.finance.application.port.Settlement;
-import com.example.subscription.receivables.application.port.MovementKind;
 import com.example.subscription.receivables.application.port.NewMovement;
 import com.example.subscription.receivables.application.port.Receivable;
 import com.example.subscription.receivables.application.port.ReceivableLedger;
@@ -154,7 +153,7 @@ class SettlementService implements Settlement {
     public AllocationId reverseAllocation(OperationContext context, AllocationId id, Money amount, String reason) {
         AllocationId reversal = receiptLedger.reverseAllocation(context, id, amount, reason);
         receivableLedger.post(context, receipts.allocation(id).receivableId(),
-                NewMovement.ofAllocation(MovementKind.UNALLOCATE, amount, reversal));
+                NewMovement.unallocated(amount, reversal, receipts.datesOf(reversal)));
         return reversal;
     }
 
@@ -187,9 +186,10 @@ class SettlementService implements Settlement {
     }
 
     private AllocationId apply(OperationContext context, ReceiptId id, Receivable receivable, Money amount, String reason) {
-        // 두 원장의 귀속일이 같아야 한다. 결제를 늦게 확인했거나 나중에 충당해도 돈이 들어온 날부터 본다(Q50, Q53).
+        // 두 원장의 귀속일이 같아야 한다. 결제를 늦게 확인했거나 나중에 충당해도 돈이 들어온 날부터 보고, 다른
+        // 채권에서 푼 돈이면 푼 날부터 본다(Q50, Q53, Q54).
         PostingDates dates = receivableLedger.allocationDates(context, receivable.id(), amount,
-                BusinessTime.dateOf(receipts.get(id).receivedAt()));
+                receipts.allocatableFrom(id, amount, context.today()));
         AllocationId allocation = receiptLedger.allocate(context, id, receivable.id(), amount, reason, dates);
         receivableLedger.post(context, receivable.id(), NewMovement.allocated(amount, allocation, dates));
         restoreIfCleared(context, receivable.subscriptionId());

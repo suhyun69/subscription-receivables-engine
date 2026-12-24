@@ -32,6 +32,11 @@ public record NewMovement(MovementKind kind, Money amount, InvoiceId invoiceId, 
         return new NewMovement(kind, amount, invoiceId, null, null);
     }
 
+    /** @param dates 수납 쪽에 기록한 충당 취소의 날짜 */
+    public static NewMovement unallocated(Money amount, AllocationId reversal, PostingDates dates) {
+        return new NewMovement(MovementKind.UNALLOCATE, amount, null, reversal, null, dates);
+    }
+
     public static NewMovement ofAllocation(MovementKind kind, Money amount, AllocationId allocationId) {
         return new NewMovement(kind, amount, null, allocationId, null);
     }

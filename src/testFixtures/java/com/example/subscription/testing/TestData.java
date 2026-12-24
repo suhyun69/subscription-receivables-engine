@@ -103,11 +103,18 @@ public class TestData {
     /** @param customer 입금자를 모르면 {@code null} */
     public ReceiptId receipt(CustomerId customer, Money amount) {
         var id = ReceiptId.newId();
+        UUID operation = operation().value();
         run("""
                 INSERT INTO receipts (id, customer_id, method, source, source_account, external_txn_id, proof_ref,
-                                      received_at, gross, operation_id, recorded_at)
-                VALUES (?, ?, 'BANK_TRANSFER', 'test-bank', 'test-account', ?, 'proof', now(), ?, ?, now())""",
-                id.value(), customer == null ? null : customer.value(), id.toString(), amount.amount(), operation().value());
+                                      received_at, gross, last_seq, operation_id, recorded_at)
+                VALUES (?, ?, 'BANK_TRANSFER', 'test-bank', 'test-account', ?, 'proof', now(), ?, 1, ?, now())""",
+                id.value(), customer == null ? null : customer.value(), id.toString(), amount.amount(), operation);
+        // 충당의 귀속일은 수납의 변동 기록으로 정한다.
+        run("""
+                INSERT INTO receipt_movements (id, receipt_id, seq, operation_id, kind, amount, available_after, occurred_on,
+                                               posting_date, recorded_at)
+                VALUES (?, ?, 1, ?, 'RECEIVE', ?, ?, '2026-03-02', '2026-03-02', now())""",
+                UUID.randomUUID(), id.value(), operation, amount.amount(), amount.amount());
         return id;
     }
 

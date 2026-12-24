@@ -59,7 +59,7 @@ class LostPaymentTest extends PaymentFixture {
         processor.collectDue();
         assertThat(attempts(id)).isEmpty();
 
-        var registered = lostPayments.register(id, lost, "복원 뒤 대조", key(), FINANCE);
+        var registered = lostPayments.register(id, lost, null, "복원 뒤 대조", key(), FINANCE);
         assertThat(registered.created()).isTrue();
         assertThat(registered.amount()).isEqualTo(Money.won(10_000));
         assertThat(registered.remaining().zero()).isTrue();
@@ -88,9 +88,9 @@ class LostPaymentTest extends PaymentFixture {
         String lost = last(id).requestKey();
         restore();
         String request = key();
-        var first = lostPayments.register(id, lost, "복원", request, FINANCE);
-        assertThat(lostPayments.register(id, lost, "복원", request, FINANCE)).isEqualTo(first);
-        var again = lostPayments.register(id, lost, "복원", key(), FINANCE);
+        var first = lostPayments.register(id, lost, null, "복원", request, FINANCE);
+        assertThat(lostPayments.register(id, lost, null, "복원", request, FINANCE)).isEqualTo(first);
+        var again = lostPayments.register(id, lost, null, "복원", key(), FINANCE);
         assertThat(again.created()).isFalse();
         assertThat(again.receiptId()).isEqualTo(first.receiptId());
         assertThat(count("receipts")).isEqualTo(1);
@@ -110,7 +110,7 @@ class LostPaymentTest extends PaymentFixture {
         sendThenDie(last(unknown).id());
         restore();
         for (ReceivableId id : new ReceivableId[] {prepared, unknown}) {
-            assertThat(lostPayments.register(id, id + "-1", "복원", key(), FINANCE).created()).isTrue();
+            assertThat(lostPayments.register(id, id + "-1", null, "복원", key(), FINANCE).created()).isTrue();
             assertThat(attempts(id)).containsExactly(AttemptStatus.SUCCEEDED);
             assertThat(last(id).kind()).isEqualTo(AttemptKind.AUTOMATIC);
             assertThat(collection(id).attemptsSent()).isEqualTo(1);
@@ -132,7 +132,7 @@ class LostPaymentTest extends PaymentFixture {
         String lost = last(id).requestKey();
         assertThat(lost).isEqualTo(id + "-2");
         restore();
-        lostPayments.register(id, lost, "복원", key(), FINANCE);
+        lostPayments.register(id, lost, null, "복원", key(), FINANCE);
         assertThat(last(id).paymentMethodId()).isNull();
         in(gate::markReconciled);
         in(gate::turnOn);
@@ -155,7 +155,7 @@ class LostPaymentTest extends PaymentFixture {
         processor.collectDue();
         restore();
         deposit(id, 10_000);
-        lostPayments.register(id, id + "-1", "복원", key(), FINANCE);
+        lostPayments.register(id, id + "-1", null, "복원", key(), FINANCE);
         assertThat(balance(id)).isZero();
         assertThat(jdbc.sql("SELECT sum(gross - allocated)::bigint FROM receipts").query(Long.class).single()).isEqualTo(10_000);
     }
@@ -173,7 +173,7 @@ class LostPaymentTest extends PaymentFixture {
         String lost = last(id).requestKey();
         restore();
         assertThat(subscriptionStatus(id)).isEqualTo("SUSPENDED");
-        lostPayments.register(id, lost, "복원", key(), FINANCE);
+        lostPayments.register(id, lost, null, "복원", key(), FINANCE);
         assertThat(subscriptionStatus(id)).isEqualTo("ACTIVE");
         // 직접 냈는지 알 수 없어 횟수에 넣지만 한도를 넘기지 않는다.
         assertThat(collection(id).attemptsSent()).isEqualTo(4);
@@ -217,18 +217,59 @@ class LostPaymentTest extends PaymentFixture {
             refused(id, wrong, ErrorCode.INVALID_REQUEST);
         }
         refused(ReceivableId.newId(), other + "-1", ErrorCode.INVALID_REQUEST);
-        assertThatThrownBy(() -> lostPayments.register(other, other + "-1", " ", key(), FINANCE))
+        assertThatThrownBy(() -> lostPayments.register(other, other + "-1", null, " ", key(), FINANCE))
                 .satisfies(is(ErrorCode.INVALID_REQUEST));
-        assertThatThrownBy(() -> lostPayments.register(other, other + "-1", "복원", key(), KIM))
+        assertThatThrownBy(() -> lostPayments.register(other, other + "-1", null, "복원", key(), KIM))
                 .satisfies(is(ErrorCode.FORBIDDEN));
         ReceivableId unknown = ReceivableId.newId();
         refused(unknown, unknown + "-1", ErrorCode.NOT_FOUND);
         assertThat(count("receipts")).isZero();
     }
 
+    /** R08_bad_oldkeyonly의 순서: 채권까지 사라져 새 번호로 다시 청구한 뒤 결제사에는 옛 번호만 남아 있다. */
+    @Test
+    @TlaInvariant("R08.R08_06_CheckCanFinish")
+    void R08_06_채권까지_사라진_결제는_새_채권을_지정하고_증빙을_남겨_등록한다() {
+        card();
+        String lost = ReceivableId.newId() + "-1";
+        provider.charge(new ChargeRequest(lost, "tok", Money.won(10_000)));
+        ReceivableId id = opened(10_000);
+        ReceivableId other = opened(10_000);
+        for (String missing : new String[] {null, " "}) {
+            assertThatThrownBy(() -> lostPayments.register(id, lost, missing, "복원", key(), FINANCE))
+                    .satisfies(is(ErrorCode.INVALID_REQUEST));
+        }
+
+        assertThat(lostPayments.register(id, lost, "계약서-1", "복원", key(), FINANCE).created()).isTrue();
+        assertThat(lostPayments.register(id, lost, "계약서-1", "복원", key(), FINANCE).created()).isFalse();
+        assertThatThrownBy(() -> lostPayments.register(other, lost, "계약서-1", "복원", key(), FINANCE))
+                .satisfies(is(ErrorCode.INVALID_STATE));
+
+        assertThat(balance(id)).isZero();
+        assertThat(balance(other)).isEqualTo(10_000);
+        assertThat(last(id).requestKey()).isEqualTo(lost);
+        assertThat(jdbc.sql("SELECT proof_ref FROM receipts").query(String.class).single()).contains(lost, "계약서-1");
+        processor.collectDue();
+        assertThat(attempts(id)).containsExactly(AttemptStatus.SUCCEEDED);
+    }
+
+    @Test
+    void 사라진_채권의_결제가_먼저_순번을_썼어도_이_채권의_사라진_결제를_등록한다() {
+        card();
+        String foreign = ReceivableId.newId() + "-1";
+        ReceivableId id = opened(10_000);
+        provider.charge(new ChargeRequest(foreign, "tok", Money.won(4_000)));
+        provider.charge(new ChargeRequest(id + "-1", "tok", Money.won(6_000)));
+        lostPayments.register(id, foreign, "계약서-1", "복원", key(), FINANCE);
+        lostPayments.register(id, id + "-1", null, "복원", key(), FINANCE);
+        assertThat(balance(id)).isZero();
+        assertThat(jdbc.sql("SELECT attempt_no FROM payment_attempts ORDER BY attempt_no").query(Integer.class).list())
+                .containsExactly(1, 2);
+    }
+
     private void refused(ReceivableId id, String requestKey, ErrorCode code) {
         Consumer<Throwable> expected = is(code);
-        assertThatThrownBy(() -> lostPayments.register(id, requestKey, "복원", key(), FINANCE)).satisfies(expected);
+        assertThatThrownBy(() -> lostPayments.register(id, requestKey, null, "복원", key(), FINANCE)).satisfies(expected);
     }
 
     private static void backUp() throws SQLException {

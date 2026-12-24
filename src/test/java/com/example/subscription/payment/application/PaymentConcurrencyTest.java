@@ -222,7 +222,7 @@ class PaymentConcurrencyTest extends PaymentFixture {
                 processor.receive(lost);
                 return false;
             }
-            return lostPayments.register(id, lost, "복원", key(), LedgerScenario.KIM).created();
+            return lostPayments.register(id, lost, null, "복원", key(), LedgerScenario.KIM).created();
         });
         assertThat(created).containsOnlyOnce(true);
         assertThat(count("receipts")).isEqualTo(1);

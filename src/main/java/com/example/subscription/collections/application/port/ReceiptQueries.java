@@ -1,6 +1,7 @@
 package com.example.subscription.collections.application.port;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -11,6 +12,7 @@ import com.example.subscription.common.id.CustomerId;
 import com.example.subscription.common.id.ReceiptId;
 import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.common.id.RefundId;
+import com.example.subscription.finance.application.port.PostingDates;
 
 /** 수납과 충당의 조회. 금액을 정하는 처리는 고객 락을 잡은 거래 안에서 읽는다. */
 public interface ReceiptQueries {
@@ -36,4 +38,13 @@ public interface ReceiptQueries {
     List<Allocation> allocationsOf(ReceiptId receiptId);
 
     Allocation allocation(AllocationId id);
+
+    /** 충당이나 충당 취소를 기록한 날짜. 채권 원장에도 같은 날짜로 기록한다. */
+    PostingDates datesOf(AllocationId id);
+
+    /**
+     * 이 금액을 충당할 수 있는 첫 날(Q54). 그날부터 오늘까지 모든 날의 미충당액이 충당액 이상이다. 처음부터 그랬으면
+     * 입금일이다. 환불하려고 묶은 금액은 아직 미충당이므로 빼지 않는다.
+     */
+    LocalDate allocatableFrom(ReceiptId id, Money amount, LocalDate today);
 }

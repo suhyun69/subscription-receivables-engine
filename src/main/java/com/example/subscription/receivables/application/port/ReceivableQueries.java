@@ -16,6 +16,9 @@ public interface ReceivableQueries {
 
     Receivable get(ReceivableId id);
 
+    /** 백업에서 복원해 사라진 채권을 가려낼 때 쓴다(Q56). */
+    boolean exists(ReceivableId id);
+
     Optional<Receivable> findByCycle(CycleId cycleId);
 
     /** 미수잔액이 있는 채권. 납부기한이 오래된 것부터다(Q20). */
