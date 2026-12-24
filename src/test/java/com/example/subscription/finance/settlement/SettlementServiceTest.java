@@ -342,6 +342,124 @@ class SettlementServiceTest extends SettlementFixture {
         assertConsistent();
     }
 
+    // 충당의 귀속일(Q50, Q53)
+
+    /** R08_bad_beforeorigin의 순서: 채권이 생기기 전에 들어온 돈을 그 채권에 충당한다. */
+    @Test
+    @TlaInvariant({"R08.R08_05_NoAllocationBeforeOrigin", "R08.R08_05_PastNeverBelowZero"})
+    void R08_05_채권이_생기기_전에_들어온_입금을_충당해도_발생일_전의_잔액은_0원이다() {
+        clock.moveTo(LocalDate.of(2026, 3, 5));
+        ReceivableId receivable = scenario.opened(customer, 10_000);
+        clock.moveTo(LocalDate.of(2026, 3, 7));
+        // 입금일은 3월 2일이다. 담당자의 충당과 바로 충당하는 입금, 늦게 확인한 카드 결제가 모두 같다.
+        ReceiptId manual = settlement.deposit(bank(customer, "txn-0", 1_000), List.of(scenario.opened(customer, 0)), "입금", key(), KIM)
+                .state().receipt().id();
+        allocate(manual, receivable, 1_000);
+        deposit("txn-1", 2_000, receivable);
+        cardPaid("pg-1", 3_000, receivable);
+
+        assertThat(asOf(receivable, 4)).isZero();
+        assertThat(asOf(receivable, 5)).isEqualTo(4_000);
+        assertPastNeverBelowZero(receivable);
+        assertSameAllocationDates();
+        assertThat(jdbc.sql("SELECT DISTINCT posting_date::text FROM receipt_movements WHERE kind = 'RECEIVE'")
+                .query(String.class).list()).containsExactly("2026-03-02");
+    }
+
+    /** R08_bad_originonly의 순서: 추가 청구보다 먼저 들어온 돈으로 추가 청구한 몫까지 충당한다. */
+    @Test
+    @TlaInvariant("R08.R08_05_PastNeverBelowZero")
+    void R08_05_추가_청구_전에_들어온_입금을_충당해도_과거_어느_날의_잔액도_0보다_작아지지_않는다() {
+        ReceivableId receivable = scenario.opened(customer, 5_000);
+        clock.moveTo(LocalDate.of(2026, 3, 6));
+        scenario.principal(customer, receivable, MovementKind.ADD_CHARGE, 5_000, null);
+        clock.moveTo(LocalDate.of(2026, 3, 8));
+        // 발생일의 잔액으로 되는 만큼은 입금일에, 추가 청구가 있어야 되는 충당은 추가 청구일에 넣는다.
+        deposit("txn-1", 3_000, receivable);
+        deposit("txn-2", 3_000, receivable);
+        assertThat(allocationDates()).containsExactly("2026-03-02", "2026-03-06");
+        assertThat(List.of(asOf(receivable, 2), asOf(receivable, 5), asOf(receivable, 6))).containsExactly(2_000L, 2_000L, 4_000L);
+        assertPastNeverBelowZero(receivable);
+        assertSameAllocationDates();
+    }
+
+    /** 뒤에 감액돼 잔액이 줄었으면 그날만 볼 때는 되는 충당도 그 뒤의 어느 날에 0보다 작아질 수 있다. */
+    @Test
+    @TlaInvariant("R08.R08_05_PastNeverBelowZero")
+    void R08_05_입금일의_잔액이_충분해도_그_뒤에_모자란_날이_있으면_그_다음에_귀속한다() {
+        ReceivableId receivable = scenario.opened(customer, 5_000);
+        clock.moveTo(LocalDate.of(2026, 3, 4));
+        scenario.principal(customer, receivable, MovementKind.CREDIT, 4_000, null);
+        clock.moveTo(LocalDate.of(2026, 3, 6));
+        scenario.principal(customer, receivable, MovementKind.ADD_CHARGE, 3_000, null);
+        clock.moveTo(LocalDate.of(2026, 3, 8));
+        deposit("txn", 4_000, receivable);
+        assertThat(allocationDates()).containsExactly("2026-03-06");
+        assertPastNeverBelowZero(receivable);
+    }
+
+    /** R08_bad_postoriginal의 순서: 마감한 날에 충당을 넣는다. */
+    @Test
+    @TlaInvariant("R08.R08_04_ClosedPeriodFrozen")
+    void R08_04_충당할_날이_마감됐으면_양쪽_원장_모두_다음_열린_날짜에_넣는다() {
+        ReceivableId receivable = scenario.opened(customer, 10_000);
+        clock.moveTo(LocalDate.of(2026, 4, 3));
+        jdbc.sql("UPDATE posting_gate SET closed_through = '2026-03-31'").update();
+        deposit("txn", 1_000, receivable);
+        assertThat(allocationDates()).containsExactly("2026-04-01");
+        assertThat(asOf(receivable, 31)).isEqualTo(10_000);
+        assertSameAllocationDates();
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {1, 2, 3, 4})
+    @TlaInvariant({"R08.R08_05_PastNeverBelowZero", "R08.R08_05_NoAllocationBeforeOrigin"})
+    void R08_05_무작위로_청구하고_감액하고_충당해도_과거의_잔액이_0보다_작지_않다(long seed) {
+        var random = new Random(seed);
+        clock.moveTo(LocalDate.of(2026, 3, 4));
+        ReceivableId receivable = scenario.opened(customer, 5_000);
+        for (int day = 4; day <= 20; day++) {
+            clock.moveTo(LocalDate.of(2026, 3, day));
+            long amount = 1 + random.nextInt(3_000);
+            try {
+                switch (random.nextInt(4)) {
+                    case 0 -> scenario.principal(customer, receivable, MovementKind.ADD_CHARGE, amount, null);
+                    case 1 -> scenario.principal(customer, receivable, MovementKind.CREDIT, amount, null);
+                    default -> deposit("txn-" + day, amount, receivable);
+                }
+            } catch (BusinessException e) {
+                assertThat(e.code()).isEqualTo(ErrorCode.BALANCE_CHANGED);
+            }
+            assertPastNeverBelowZero(receivable);
+        }
+        assertSameAllocationDates();
+        assertConsistent();
+    }
+
+    private long asOf(ReceivableId id, int dayOfMarch) {
+        return receivables.balanceAsOf(id, LocalDate.of(2026, 3, dayOfMarch), clock.instant()).amount();
+    }
+
+    private void assertPastNeverBelowZero(ReceivableId id) {
+        for (int day = 1; day <= 31; day++) {
+            assertThat(asOf(id, day)).as("3월 " + day + "일").isNotNegative();
+        }
+    }
+
+    private List<String> allocationDates() {
+        return jdbc.sql("SELECT posting_date::text FROM receivable_movements WHERE kind = 'ALLOCATE' ORDER BY seq")
+                .query(String.class).list();
+    }
+
+    /** 충당 한 건의 귀속일이 충당 기록, 수납 변동, 채권 변동에서 모두 같다. */
+    private void assertSameAllocationDates() {
+        assertThat(count("allocations")).isPositive();
+        assertThat(count("""
+                allocations a JOIN receipt_movements r ON r.allocation_id = a.id JOIN receivable_movements v ON v.allocation_id = a.id
+                WHERE r.posting_date <> v.posting_date OR r.occurred_on <> v.occurred_on OR a.posting_date <> v.posting_date"""))
+                .isZero();
+    }
+
     // Q24, Q07
 
     @Test

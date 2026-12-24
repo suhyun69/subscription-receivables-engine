@@ -2,6 +2,7 @@ package com.example.subscription.receivables.ledger;
 
 import java.time.LocalDate;
 import java.util.LinkedHashMap;
+import java.util.TreeMap;
 
 import com.example.subscription.common.BusinessException;
 import com.example.subscription.common.ErrorCode;
@@ -17,10 +18,12 @@ import com.example.subscription.finance.application.port.AuditEntry;
 import com.example.subscription.finance.application.port.DomainEvent;
 import com.example.subscription.finance.application.port.EventType;
 import com.example.subscription.finance.application.port.OperationContext;
+import com.example.subscription.finance.application.port.PostingDates;
 import com.example.subscription.receivables.application.port.CollectionState;
 import com.example.subscription.receivables.application.port.Movement;
 import com.example.subscription.receivables.application.port.MovementKind;
 import com.example.subscription.receivables.application.port.NewMovement;
+import com.example.subscription.receivables.application.port.PostingCalendar;
 import com.example.subscription.receivables.application.port.Receivable;
 import com.example.subscription.receivables.application.port.ReceivableLedger;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -37,10 +40,12 @@ class DatabaseReceivableLedger implements ReceivableLedger {
 
     private final JdbcClient jdbc;
     private final DatabaseReceivableQueries queries;
+    private final PostingCalendar calendar;
 
-    DatabaseReceivableLedger(JdbcClient jdbc, DatabaseReceivableQueries queries) {
+    DatabaseReceivableLedger(JdbcClient jdbc, DatabaseReceivableQueries queries, PostingCalendar calendar) {
         this.jdbc = jdbc;
         this.queries = queries;
+        this.calendar = calendar;
     }
 
     @Override
@@ -66,13 +71,14 @@ class DatabaseReceivableLedger implements ReceivableLedger {
         requireWithinOriginal(id, movement);
         MovementKind kind = movement.kind();
         Money signed = kind.balanceSign() > 0 ? movement.amount() : movement.amount().negate();
+        PostingDates dates = movement.dates() == null ? PostingDates.of(context) : movement.dates();
         Receivable after = apply(before, kind, signed);
         int seq = jdbc.sql("SELECT last_seq + 1 FROM receivables WHERE id = ?").param(id.value())
                 .query(Integer.class).single();
 
         var saved = new Movement(MovementId.newId(), id, seq, context.id(), kind, signed, after.balance(),
                 movement.invoiceId(), movement.allocationId(), movement.reverses(), context.reason(),
-                context.occurredOn(), context.postingDate(), context.recordedAt());
+                dates.occurredOn(), dates.postingDate(), context.recordedAt());
         jdbc.sql("""
                 INSERT INTO receivable_movements (id, receivable_id, seq, operation_id, kind, amount, balance_after,
                                                   invoice_id, allocation_id, reverses_movement_id, reason, occurred_on,
@@ -92,9 +98,34 @@ class DatabaseReceivableLedger implements ReceivableLedger {
                         after.balance().amount(), seq, SqlTime.toSql(context.recordedAt()), id.value())
                 .update();
 
-        context.audit(new AuditEntry("RECEIVABLE_" + kind, ENTITY, id.value(), before, after, context.postingDate()));
+        context.audit(new AuditEntry("RECEIVABLE_" + kind, ENTITY, id.value(), before, after, dates.postingDate()));
         context.beforeSave(new SettlementCheck(id), () -> announce(context, before, seq == 1));
         return saved;
+    }
+
+    @Override
+    public PostingDates allocationDates(OperationContext context, ReceivableId id, Money amount, LocalDate receivedOn) {
+        context.requireCustomer(queries.get(id).customerId());
+        LocalDate today = context.today();
+        var changes = new TreeMap<LocalDate, Money>();
+        for (Movement movement : queries.movements(id)) {
+            if (!movement.postingDate().isAfter(today)) {
+                changes.merge(movement.postingDate(), movement.amount(), Money::plus);
+            }
+        }
+        // 잔액은 귀속된 기록이 있는 날에만 바뀐다. 오늘부터 거슬러 올라가며 잔액이 모자란 날을 만나면 그 다음 날부터다.
+        LocalDate first = today;
+        Money balance = changes.values().stream().reduce(Money.ZERO, Money::plus);
+        for (var change : changes.descendingMap().entrySet()) {
+            if (balance.compareTo(amount) < 0) {
+                break;
+            }
+            first = change.getKey();
+            balance = balance.minus(change.getValue());
+        }
+        LocalDate from = receivedOn.isAfter(today) ? today : receivedOn;
+        LocalDate due = first.isAfter(from) ? first : from;
+        return new PostingDates(due, calendar.lockPostingDate(due));
     }
 
     @Override

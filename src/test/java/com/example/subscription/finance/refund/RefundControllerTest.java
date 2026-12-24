@@ -107,9 +107,81 @@ class RefundControllerTest extends RefundFixture {
         send("/admin/receipts/" + UUID.randomUUID() + "/refunds", OPERATOR, "k", REFUND).andExpect(status().isNotFound());
         send("/admin/receipts/" + data.receipt(null, Money.won(5_000)) + "/refunds", OPERATOR, "k", REFUND)
                 .andExpect(status().isConflict());
-        send("/admin/receipts/" + data.receipt(customer, Money.won(5_000)) + "/refunds", OPERATOR, "k", REFUND)
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("카드로 결제한 수납만")));
+    }
+
+    @Test
+    void 송금_환불을_승인받아_실행하고_담당자가_결과를_등록한다() throws Exception {
+        ReceiptId receipt = unallocatedDeposit(10_000);
+        decideAndRun(send("/admin/receipts/" + receipt + "/refunds", OPERATOR, "k1", REFUND));
+        decideAndRun(send("/admin/receipts/" + receipt + "/refunds", OPERATOR, "k2", REFUND));
+        assertReceipt(receipt, 0, 0, 6_000);
+        List<String> paths = refunds.findByReceipt(receipt).stream()
+                .map(refund -> "/admin/refunds/" + refund.id() + "/manual-result").toList();
+        String sent = "{\"transferTxnId\": \"t-1\", \"proofRef\": \"slip-1\", \"transferredAt\": \"2026-03-02T00:50:00Z\"}";
+
+        for (String role : List.of("SUPPORT_READONLY", "COLLECTION_OPERATOR", "APPROVER")) {
+            send(paths.getFirst(), as("park", role), "k3", sent).andExpect(status().isForbidden());
+            send(paths.getFirst(), as("park", role), "k3", "{\"failureReason\": \"계좌 오류\"}").andExpect(status().isForbidden());
+        }
+        send(paths.getFirst(), OPERATOR, "k4", "{}").andExpect(status().isBadRequest());
+        send(paths.getFirst(), OPERATOR, "k4", "{\"transferTxnId\": \"t-1\"}").andExpect(status().isBadRequest());
+        send(paths.getFirst(), OPERATOR, "k4", sent.replace("}", ", \"failureReason\": \"계좌 오류\"}")).andExpect(status().isBadRequest());
+        assertReceipt(receipt, 0, 0, 6_000);
+
+        send(paths.getFirst(), OPERATOR, "k5", sent).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("SUCCEEDED"))
+                .andExpect(jsonPath("$.providerTxnId").value("t-1")).andExpect(jsonPath("$.proofRef").value("slip-1"));
+        send(paths.getLast(), OPERATOR, "k6", "{\"failureReason\": \"계좌 오류\"}").andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("FAILED"));
+        assertReceipt(receipt, 3_000, 0, 0);
+    }
+
+    @Test
+    void 수납_취소를_요청하고_스스로_승인할_수_없으며_승인받아_실행한다() throws Exception {
+        ReceivableId receivable = scenario.opened(customer, 10_000);
+        ReceiptId receipt = deposited("txn", 10_000, receivable);
+        String path = "/admin/receipts/" + receipt + "/reversal";
+        String body = "{\"reason\": \"다른 회사의 입금\"}";
+        for (String role : List.of("SUPPORT_READONLY", "COLLECTION_OPERATOR", "APPROVER")) {
+            send(path, as("park", role), "k1", body).andExpect(status().isForbidden());
+        }
+        send(path, OPERATOR, "k1", "{}").andExpect(status().isBadRequest());
+        send("/admin/receipts/" + data.receipt(null, Money.won(5_000)) + "/reversal", OPERATOR, "k1", body)
+                .andExpect(status().isConflict());
+        RequestPostProcessor both = as("choi", "FINANCE_OPERATOR", "APPROVER");
+        String approval = approvalId(send(path, both, "k2", body).andExpect(status().isOk())
+                .andExpect(jsonPath("$.type").value("REVERSE_RECEIPT")));
+        send("/admin/approvals/" + approval + "/approve", both, "k3", "{\"reason\": \"확인\"}").andExpect(status().isForbidden());
+        assertReceipt(receipt, 0, 10_000, 0);
+        decideAndRun(send(path, OPERATOR, "k4", body));
+        assertReceipt(receipt, 10_000, 0, 0);
+        assertReceivable(receivable, 10_000, 0);
+
+        send("/admin/receipts", as("park", "COLLECTION_OPERATOR"), "k5", """
+                {"method": "BANK_TRANSFER", "source": "bank", "sourceAccount": "account-1", "externalTxnId": "txn",
+                 "proofRef": "proof-1", "receivedAt": "2026-03-02T00:30:00Z", "amount": 10000, "reason": "고객 정정",
+                 "replacesReceiptId": "%s"}""".formatted(receipt)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.replaces.value").value(receipt.toString()))
+                .andExpect(jsonPath("$.cancelled").value(false));
+    }
+
+    @Test
+    void 반영하지_못한_차지백의_처리를_요청하고_스스로_승인할_수_없으며_승인받아_실행한다() throws Exception {
+        ReceiptId receipt = unallocated(10_000);
+        chargeback(receipts.get(receipt).externalTxnId(), "cb-1", 10_001);
+        String path = "/admin/receipts/" + receipt + "/held-returns/cb-1/resolution";
+        String release = "{\"resolution\": \"RELEASE\", \"reason\": \"결제사 확인\"}";
+        send(path, as("park", "COLLECTION_OPERATOR"), "k1", release).andExpect(status().isForbidden());
+        send(path, OPERATOR, "k1", "{\"reason\": \"결제사 확인\"}").andExpect(status().isBadRequest());
+        send(path.replace("cb-1", "cb-2"), OPERATOR, "k1", release).andExpect(status().isNotFound());
+        send(path, OPERATOR, "k1", release.replace("RELEASE", "REFLECT")).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("BALANCE_CHANGED"));
+        RequestPostProcessor both = as("choi", "FINANCE_OPERATOR", "APPROVER");
+        String approval = approvalId(send(path, both, "k2", release).andExpect(status().isOk()));
+        send("/admin/approvals/" + approval + "/approve", both, "k3", "{\"reason\": \"확인\"}").andExpect(status().isForbidden());
+        assertThat(refunds.sendBlocked(receipt)).isTrue();
+        decideAndRun(send(path, OPERATOR, "k4", release));
+        assertThat(refunds.sendBlocked(receipt)).isFalse();
+        assertReceipt(receipt, 0, 0, 0);
     }
 
     private void decideAndRun(ResultActions requested) throws Exception {

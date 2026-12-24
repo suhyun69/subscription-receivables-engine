@@ -1,6 +1,7 @@
 package com.example.subscription.collections.application;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -25,6 +26,7 @@ import com.example.subscription.finance.application.port.AuditEntry;
 import com.example.subscription.finance.application.port.DomainEvent;
 import com.example.subscription.finance.application.port.EventType;
 import com.example.subscription.finance.application.port.OperationContext;
+import com.example.subscription.finance.application.port.PostingDates;
 import org.springframework.stereotype.Service;
 
 /**
@@ -57,15 +59,50 @@ class ReceiptLedgerService implements ReceiptLedger {
         }
         var id = ReceiptId.newId();
         if (!receipts.insert(context, id, receipt)) {
-            Receipt existing = receipts.findByTransaction(receipt.source(), receipt.sourceAccount(), receipt.externalTxnId())
-                    .orElseThrow();
-            requireSameTransaction(existing, receipt);
-            // 이력이 없는 거래는 저장되지 않는다. 반복해서 받은 사실만 남기고 금액은 그대로 둔다.
-            audit(context, "RECEIPT_REPEATED", existing, existing);
-            return new Recorded(existing.id(), false);
+            // 취소된 수납이어도 되살리지 않고 돌려준다. 다시 등록하려면 그 수납을 지정해야 한다(Q45).
+            return repeated(context, receipts.registrations(receipt), receipt);
         }
+        return recorded(context, id);
+    }
+
+    @Override
+    @TlaAction("R03.Reregister")
+    public Recorded recordAgain(OperationContext context, NewReceipt receipt, ReceiptId cancelled) {
+        requireEvidence(receipt);
+        if (receipt.customerId() != null) {
+            context.requireCustomer(receipt.customerId());
+        }
+        // 고객을 다르게 등록했던 입금일 수 있어 고객 락으로는 막지 못한다. 취소된 수납을 잠가 동시 재등록을 줄 세운다.
+        Receipt original = receipts.lock(cancelled);
+        if (!receipts.cancelled(cancelled)) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "취소된 수납만 다시 등록할 수 있다");
+        }
+        if (!original.source().equals(receipt.source()) || !original.sourceAccount().equals(receipt.sourceAccount())
+                || !original.externalTxnId().equals(receipt.externalTxnId())) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST, "취소된 수납과 거래번호가 같아야 한다");
+        }
+        var already = receipts.replacementOf(cancelled);
+        if (already.isPresent()) {
+            return repeated(context, List.of(already.get()), receipt);
+        }
+        var id = ReceiptId.newId();
+        receipts.insertReplacement(context, id, receipt, cancelled);
+        return recorded(context, id);
+    }
+
+    /** 저장된 것 중 내용이 같은 가장 최근 수납을 돌려준다. 다른 내용뿐이면 거부한다. */
+    private Recorded repeated(OperationContext context, List<Receipt> stored, NewReceipt receipt) {
+        Receipt existing = stored.stream().filter(candidate -> sameContent(candidate, receipt)).findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_STATE, "같은 외부 거래가 다른 금액이나 고객으로 저장돼 있다"));
+        // 이력이 없는 거래는 저장되지 않는다. 반복해서 받은 사실만 남기고 금액은 그대로 둔다.
+        audit(context, "RECEIPT_REPEATED", existing, existing);
+        return new Recorded(existing.id(), false);
+    }
+
+    private Recorded recorded(OperationContext context, ReceiptId id) {
         Receipt created = receipts.get(id);
-        receipts.appendMovement(context, created, created.gross(), MovementKind.RECEIVE, MovementSource.NONE);
+        receipts.appendMovement(context, created, created.gross(), MovementKind.RECEIVE, MovementSource.NONE,
+                PostingDates.of(context));
         context.audit(new AuditEntry("RECEIPT_RECORDED", "Receipt", id.value(), null, State.of(created), context.occurredOn()));
         context.publish(new DomainEvent(EventType.RECEIPT_RECORDED, id.value(), Map.of(
                 "amountMinor", created.gross().amount(), "currency", "KRW", "method", created.method().name(),
@@ -86,12 +123,13 @@ class ReceiptLedgerService implements ReceiptLedger {
     }
 
     @Override
-    public AllocationId allocate(OperationContext context, ReceiptId id, ReceivableId receivableId, Money amount, String reason) {
+    public AllocationId allocate(OperationContext context, ReceiptId id, ReceivableId receivableId, Money amount, String reason,
+            PostingDates dates) {
         requirePositive(amount);
         requireReason(reason);
         Receipt before = lockIdentified(context, id);
         requireAvailable(before, amount);
-        return save(context, before, receivableId, amount, null, reason);
+        return save(context, before, receivableId, amount, null, reason, dates);
     }
 
     @Override
@@ -107,23 +145,23 @@ class ReceiptLedgerService implements ReceiptLedger {
         if (amount.compareTo(original.effective()) > 0) {
             throw new BusinessException(ErrorCode.BALANCE_CHANGED, "취소할 금액이 남은 충당액보다 많다");
         }
-        return save(context, before, original.receivableId(), amount.negate(), id, reason);
+        return save(context, before, original.receivableId(), amount.negate(), id, reason, PostingDates.of(context));
     }
 
     /** 충당이나 취소 한 줄을 추가하고 수납의 충당액을 같은 거래에서 고친다. 채권의 충당액은 부르는 쪽이 고친다. */
     @TlaAction("R05.Save")
     private AllocationId save(OperationContext context, Receipt before, ReceivableId receivableId, Money amount,
-            AllocationId reverses, String reason) {
+            AllocationId reverses, String reason, PostingDates dates) {
         var id = AllocationId.newId();
-        receipts.insertAllocation(context, id, before, receivableId, amount, reverses, reason);
+        receipts.insertAllocation(context, id, before, receivableId, amount, reverses, reason, dates);
         Receipt after = with(before, before.returned(), before.allocated().plus(amount), before.reserved());
         receipts.saveBalance(context, before, after, reverses == null ? MovementKind.ALLOCATE : MovementKind.UNALLOCATE,
-                new MovementSource(id, null, null));
+                new MovementSource(id, null, null), dates);
 
         Allocation saved = receipts.allocation(id);
         boolean applied = reverses == null;
         context.audit(new AuditEntry(applied ? "ALLOCATION_APPLIED" : "ALLOCATION_REVERSED", "Allocation", id.value(), null,
-                saved, context.postingDate()));
+                saved, dates.postingDate()));
         var payload = new HashMap<String, Object>(Map.of("receiptId", before.id().toString(),
                 "receivableId", receivableId.toString(), "amountMinor", amount.amount(), "currency", "KRW"));
         if (!applied) {
@@ -142,7 +180,8 @@ class ReceiptLedgerService implements ReceiptLedger {
         }
         requireAvailable(before, amount);
         Receipt after = with(before, before.returned(), before.allocated(), before.reserved().plus(amount));
-        receipts.saveBalance(context, before, after, MovementKind.REFUND_RESERVED, new MovementSource(null, null, refundId));
+        receipts.saveBalance(context, before, after, MovementKind.REFUND_RESERVED, new MovementSource(null, null, refundId),
+                PostingDates.of(context));
         audit(context, "REFUND_RESERVED", before, after);
     }
 
@@ -152,7 +191,8 @@ class ReceiptLedgerService implements ReceiptLedger {
         Receipt before = lockIdentified(context, id);
         requireReserved(id, refundId, amount);
         Receipt after = with(before, before.returned(), before.allocated(), before.reserved().minus(amount));
-        receipts.saveBalance(context, before, after, MovementKind.REFUND_RELEASED, new MovementSource(null, null, refundId));
+        receipts.saveBalance(context, before, after, MovementKind.REFUND_RELEASED, new MovementSource(null, null, refundId),
+                PostingDates.of(context));
         audit(context, "REFUND_RELEASED", before, after);
     }
 
@@ -183,11 +223,25 @@ class ReceiptLedgerService implements ReceiptLedger {
             return repeated(context, before, receipts.findReturn(confirmed.source(), confirmed.externalTxnId()).orElseThrow(), confirmed);
         }
         Receipt after = with(before, before.returned().plus(amount), before.allocated(), reserved);
-        receipts.saveBalance(context, before, after, MovementKind.RETURN, new MovementSource(null, returnId, confirmed.refundId()));
+        receipts.saveBalance(context, before, after, MovementKind.RETURN, new MovementSource(null, returnId, confirmed.refundId()),
+                PostingDates.of(context));
         audit(context, "RECEIPT_RETURNED", before, after);
         context.publish(new DomainEvent(EventType.RECEIPT_RETURNED, id.value(),
                 Map.of("amountMinor", amount.amount(), "currency", "KRW", "kind", confirmed.kind().name())));
         return true;
+    }
+
+    @Override
+    public void cancel(OperationContext context, ReceiptId id) {
+        Receipt before = lockIdentified(context, id);
+        if (before.method() == NewReceipt.Method.CARD) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST, "카드 수납은 취소할 수 없다. 결제사로 환불해야 한다");
+        }
+        if (before.reserved().positive() || before.returned().positive()) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "환불하려고 묶었거나 이미 돌려준 금액이 있는 수납은 취소할 수 없다");
+        }
+        confirmReturn(context, id, new Return(ReturnKind.CANCELLATION, before.gross(), ReceiptRepository.REVERSAL_SOURCE,
+                id.toString(), null, context.recordedAt()));
     }
 
     private boolean repeated(OperationContext context, Receipt receipt, ConfirmedReturn existing, Return confirmed) {
@@ -225,11 +279,9 @@ class ReceiptLedgerService implements ReceiptLedger {
      * 같은 외부 거래를 다시 받으면서 고객을 모른다고 한 것은 다른 내용이 아니다. 은행은 담당자가 확인한 고객을 모른다.
      * 반대로 고객을 모르던 수납에 고객을 적어 보내면 저장된 줄 알 수 있으므로 거부한다. 고객은 {@link #identify}로만 정한다.
      */
-    private static void requireSameTransaction(Receipt existing, NewReceipt receipt) {
+    private static boolean sameContent(Receipt existing, NewReceipt receipt) {
         boolean sameCustomer = receipt.customerId() == null || receipt.customerId().equals(existing.customerId());
-        if (!sameCustomer || !existing.gross().equals(receipt.amount())) {
-            throw new BusinessException(ErrorCode.INVALID_STATE, "같은 외부 거래가 다른 금액이나 고객으로 저장돼 있다");
-        }
+        return sameCustomer && existing.gross().equals(receipt.amount());
     }
 
     /** 확인된 거래라는 근거가 있어야 한다(R05-01, R05-02). */

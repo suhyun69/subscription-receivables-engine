@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -16,12 +17,16 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.IntFunction;
 import java.util.stream.IntStream;
 
+import com.example.subscription.collections.application.ReceiptRegistration;
 import com.example.subscription.common.BusinessException;
 import com.example.subscription.common.ErrorCode;
 import com.example.subscription.common.Money;
 import com.example.subscription.common.id.AllocationId;
+import com.example.subscription.common.id.CustomerId;
 import com.example.subscription.common.id.ReceiptId;
 import com.example.subscription.common.id.ReceivableId;
+import com.example.subscription.common.security.Actor;
+import com.example.subscription.common.security.Role;
 import com.example.subscription.common.tla.TlaInvariant;
 import com.example.subscription.finance.application.port.Approval;
 import com.example.subscription.finance.application.port.ApprovalStatus;
@@ -35,12 +40,20 @@ import com.example.subscription.testing.TestPostgres;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Import;
 
 /** 거래마다 연결이 따로인 실제 PostgreSQL에서 환불, 충당, 차지백을 겹친다. */
 @IntegrationTest
 @Import(LedgerScenario.class)
 class RefundConcurrencyTest extends RefundFixture {
+
+    private static final Actor COLLECTOR = new Actor("park", Set.of(Role.COLLECTION_OPERATOR), null);
+
+    @Autowired
+    ManualRefunds manual;
+    @Autowired
+    ReceiptRegistration registration;
 
     private final ExecutorService pool = Executors.newFixedThreadPool(8);
 
@@ -174,6 +187,51 @@ class RefundConcurrencyTest extends RefundFixture {
         assertThat(approved).isLessThanOrEqualTo(1);
         assertReceipt(receipt, approved * 7_000, 0, approved == 1 ? 0 : 7_000);
         verify(cases, times(1)).open(any(), any(), any(), any(), any(), any());
+    }
+
+    /** R07_bad_cancelheld의 경합: 환불하려고 금액을 묶는 순간과 수납 취소가 겹친다. */
+    @RepeatedTest(3)
+    @TlaInvariant({"R07.R07_08_UnresolvedRefundReserved", "R07.R07_04_ReturnedNotAllocated"})
+    void R07_08_환불과_수납_취소를_동시에_실행해도_하나만_되고_받은_금액을_넘게_빠지지_않는다() {
+        ReceiptId receipt = unallocatedDeposit(10_000);
+        List<Approval> approved = List.of(approved(receipt, 6_000), approvedReversal(receipt));
+        List<ApprovalStatus> results = concurrently(2, i -> execute(approved.get(i)));
+        assertThat(results).containsExactlyInAnyOrder(ApprovalStatus.EXECUTED, ApprovalStatus.STALE);
+        boolean cancelled = results.getLast() == ApprovalStatus.EXECUTED;
+        assertReceipt(receipt, cancelled ? 10_000 : 0, 0, cancelled ? 0 : 6_000);
+        assertThat(refunds.findByReceipt(receipt)).hasSize(cancelled ? 0 : 1);
+    }
+
+    @RepeatedTest(3)
+    @TlaInvariant("R07.R07_08_UnresolvedRefundReserved")
+    void R07_08_같은_송금_결과와_실패를_동시에_등록해도_한_번만_반영한다() {
+        ReceiptId receipt = unallocatedDeposit(10_000);
+        Refund refund = requested(receipt, 6_000);
+        List<String> results = concurrently(6, i -> outcome(() -> {
+            if (i < 4) {
+                manual.transferred(refund.id(), "t-1", "slip", clock.instant(), key(), KIM);
+            } else {
+                manual.failed(refund.id(), "계좌 오류", key(), KIM);
+            }
+        }));
+        assertThat(results).isSubsetOf("DONE", ErrorCode.INVALID_STATE.name());
+        // 실패가 먼저 등록됐어도 풀린 돈이 남아 있으므로 송금한 결과로 끝난다(Q51).
+        assertThat(now(refund).status()).isEqualTo(RefundStatus.SUCCEEDED);
+        assertReceipt(receipt, 6_000, 0, 0);
+        assertThat(events("REFUND_SUCCEEDED")).hasSize(1);
+    }
+
+    /** R03_bad_reregistertwice의 경합. 서로 다른 고객으로 다시 등록하면 고객 락이 겹치지 않는다. */
+    @RepeatedTest(3)
+    @TlaInvariant("R03.R03_05_TransactionOnce")
+    void R03_05_취소한_입금을_서로_다른_고객으로_동시에_다시_등록해도_하나만_저장된다() {
+        ReceiptId cancelled = deposited("txn", 10_000, scenario.opened(customer, 0));
+        reversed(cancelled);
+        List<CustomerId> owners = List.of(CustomerId.newId(), CustomerId.newId(), CustomerId.newId());
+        List<String> results = concurrently(3, i -> outcome(() -> registration.registerAgain(cancelled,
+                bank(owners.get(i), "txn", 10_000), "고객 정정", key(), COLLECTOR)));
+        assertThat(results).containsExactlyInAnyOrder("DONE", ErrorCode.INVALID_STATE.name(), ErrorCode.INVALID_STATE.name());
+        assertThat(jdbc.sql("SELECT count(*) FROM receipts WHERE external_txn_id = 'txn'").query(Long.class).single()).isEqualTo(2);
     }
 
     private <T> List<T> concurrently(int threads, IntFunction<T> task) {

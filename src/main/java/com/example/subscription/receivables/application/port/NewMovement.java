@@ -4,6 +4,7 @@ import com.example.subscription.common.Money;
 import com.example.subscription.common.id.AllocationId;
 import com.example.subscription.common.id.InvoiceId;
 import com.example.subscription.common.id.MovementId;
+import com.example.subscription.finance.application.port.PostingDates;
 
 /**
  * 기록할 변동.
@@ -12,14 +13,19 @@ import com.example.subscription.common.id.MovementId;
  * @param invoiceId    순확정액을 바꾸면 근거 문서, 아니면 {@code null}
  * @param allocationId 충당이나 충당 취소면 그 기록, 아니면 {@code null}
  * @param reverses     정정이면 원래 변동, 아니면 {@code null}
+ * @param dates        충당처럼 귀속일을 따로 정했으면 그 날짜, 거래의 날짜를 쓰면 {@code null}
  */
 public record NewMovement(MovementKind kind, Money amount, InvoiceId invoiceId, AllocationId allocationId,
-        MovementId reverses) {
+        MovementId reverses, PostingDates dates) {
 
     public NewMovement {
         if (!amount.positive()) {
             throw new IllegalArgumentException("변동 금액은 0보다 커야 한다");
         }
+    }
+
+    public NewMovement(MovementKind kind, Money amount, InvoiceId invoiceId, AllocationId allocationId, MovementId reverses) {
+        this(kind, amount, invoiceId, allocationId, reverses, null);
     }
 
     public static NewMovement ofInvoice(MovementKind kind, Money amount, InvoiceId invoiceId) {
@@ -28,6 +34,11 @@ public record NewMovement(MovementKind kind, Money amount, InvoiceId invoiceId, 
 
     public static NewMovement ofAllocation(MovementKind kind, Money amount, AllocationId allocationId) {
         return new NewMovement(kind, amount, null, allocationId, null);
+    }
+
+    /** @param dates {@link ReceivableLedger#allocationDates}로 정한 날짜. 수납 쪽 기록과 같아야 한다 */
+    public static NewMovement allocated(Money amount, AllocationId allocationId, PostingDates dates) {
+        return new NewMovement(MovementKind.ALLOCATE, amount, null, allocationId, null, dates);
     }
 
     /**

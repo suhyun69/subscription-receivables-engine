@@ -16,10 +16,12 @@ import com.example.subscription.common.ErrorCode;
 import com.example.subscription.common.Money;
 import com.example.subscription.common.id.CaseId;
 import com.example.subscription.common.security.Actor;
+import com.example.subscription.common.tla.TlaInvariant;
 import com.example.subscription.finance.application.port.OperationType;
+import com.example.subscription.reconciliation.application.ExternalRequestSwitch;
 import com.example.subscription.reconciliation.application.ExternalTransaction.Type;
-import com.example.subscription.reconciliation.application.ReconciliationCase;
 import com.example.subscription.reconciliation.application.ReconciliationCase.Status;
+import com.example.subscription.reconciliation.application.ReconciliationCase;
 import com.example.subscription.reconciliation.application.port.DifferenceCategory;
 import com.example.subscription.reconciliation.application.port.ReconciliationCases;
 import com.example.subscription.testing.IntegrationTest;
@@ -37,6 +39,8 @@ class ReconciliationCaseTest extends ReconciliationFixture {
     ReconciliationCases port;
     @Autowired
     MutableClock clock;
+    @Autowired
+    ExternalRequestSwitch requests;
 
     @Test
     void R09_03_담당자와_원인과_조치가_있어야_종료하고_조사_과정이_모두_남는다() {
@@ -51,6 +55,7 @@ class ReconciliationCaseTest extends ReconciliationFixture {
         investigate(id, "웹훅 서명 오류", null);
 
         clock.advance(Duration.ofHours(1));
+        registered("pg-1", 1_000);
         ReconciliationCase closed = close(id, null, "수납 등록");
         assertThat(closed.status()).isEqualTo(Status.CLOSED);
         assertThat(closed.owner()).isEqualTo("lee");
@@ -106,6 +111,7 @@ class ReconciliationCaseTest extends ReconciliationFixture {
         cases.assign(first, "lee", null, key(), KIM);
         cases.assign(second, "lee", null, key(), KIM);
         investigate(first, "원인", "조치");
+        registered("pg-1", 1_000);
         close(first, null, null);
 
         assertThat(ids(null, null, null)).containsExactly(second, third);
@@ -128,6 +134,8 @@ class ReconciliationCaseTest extends ReconciliationFixture {
         send(path + "/investigate", FINANCE, "k3", "{\"cause\": \"웹훅 누락\"}")
                 .andExpect(jsonPath("$.status").value("INVESTIGATING"));
         send(path + "/close", FINANCE, "k4", "{}").andExpect(status().isBadRequest());
+        send(path + "/close", FINANCE, "k5", "{\"resolution\": \"수납 등록\"}").andExpect(status().isConflict());
+        registered("pg-1", 10_000);
         send(path + "/close", FINANCE, "k5", "{\"resolution\": \"수납 등록\"}").andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("CLOSED"));
         mvc.perform(get(path).with(as("kim", FINANCE))).andExpect(jsonPath("$.resolution").value("수납 등록"));
@@ -141,6 +149,35 @@ class ReconciliationCaseTest extends ReconciliationFixture {
         mvc.perform(get(path).with(as("kim", "SUPPORT_READONLY"))).andExpect(status().isForbidden());
         mvc.perform(get("/admin/reconciliation-cases/{id}", UUID.randomUUID()).with(as("kim", FINANCE)))
                 .andExpect(status().isNotFound());
+    }
+
+    /** R08_bad_unregistered의 순서: 받은 결제를 등록하지 않은 채 대조를 끝내고 다시 결제한다. */
+    @Test
+    @TlaInvariant("R08.NoDoubleCharge")
+    void 수납이_없는_카드_결제_누락은_유형을_바꿔도_종료하거나_대조를_끝낼_수_없다() {
+        CaseId id = missing("pg-1");
+        cases.assign(id, "lee", null, key(), KIM);
+        investigate(id, "웹훅 누락", "확인함");
+        assertThatThrownBy(() -> close(id, null, null)).satisfies(is(ErrorCode.INVALID_STATE));
+        cases.investigate(id, List.of(DifferenceCategory.TIMING_DIFFERENCE), null, null, null, key(), KIM);
+        assertThatThrownBy(() -> close(id, null, null)).satisfies(is(ErrorCode.INVALID_STATE));
+        assertThatThrownBy(() -> requests.finishRecoveryCheck("대조 끝", key(), KIM)).satisfies(is(ErrorCode.INVALID_STATE));
+
+        registered("pg-1", 1_000);
+        assertThat(close(id, null, null).status()).isEqualTo(Status.CLOSED);
+        assertThat(requests.finishRecoveryCheck("대조 끝", key(), KIM).unresolvedMissing()).isZero();
+    }
+
+    @Test
+    void 카드_결제가_아닌_누락은_수납이_없어도_종료할_수_있다() {
+        CaseId id = register(Type.BANK_DEPOSIT, "txn", 1_000).cases().getFirst().id();
+        cases.assign(id, "lee", null, key(), KIM);
+        investigate(id, "은행이 되돌린 입금", "등록하지 않음");
+        assertThat(close(id, null, null).status()).isEqualTo(Status.CLOSED);
+    }
+
+    private void registered(String transaction, long amount) {
+        cardPaid(transaction, amount, scenario.opened(customer, amount));
     }
 
     private CaseId missing(String transaction) {

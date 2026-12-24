@@ -9,6 +9,9 @@ public enum ApprovalType {
     VOID_INVOICE,
     WRITE_OFF,
     REVERSE_WRITE_OFF,
+    /** 잘못 등록한 입금의 수납 취소(Q44). */
     REVERSE_RECEIPT,
-    REFUND
+    REFUND,
+    /** 반영하지 못한 차지백이나 강제 취소를 반영하거나 환불 차단을 푼다(Q49). */
+    RESOLVE_HELD_RETURN
 }

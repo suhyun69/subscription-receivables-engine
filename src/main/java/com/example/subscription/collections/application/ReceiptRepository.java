@@ -22,6 +22,7 @@ import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.common.id.RefundId;
 import com.example.subscription.common.tla.TlaVariable;
 import com.example.subscription.finance.application.port.OperationContext;
+import com.example.subscription.finance.application.port.PostingDates;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -29,6 +30,10 @@ import org.springframework.stereotype.Repository;
 @Repository
 class ReceiptRepository implements ReceiptQueries {
 
+    /** 수납 취소로 기록한 반환의 출처(Q44). 외부 거래의 출처와 겹치지 않고, 거래 번호로는 수납의 번호를 쓴다. */
+    static final String REVERSAL_SOURCE = "RECEIPT_REVERSAL";
+    private static final String NOT_CANCELLED = " AND NOT EXISTS (SELECT 1 FROM receipt_returns v WHERE v.receipt_id = receipts.id"
+            + " AND v.source = '" + REVERSAL_SOURCE + "')";
     private static final String SELECT_ALLOCATION = """
             SELECT a.*, CASE WHEN a.reverses_allocation_id IS NULL
                              THEN a.amount + coalesce((SELECT sum(c.amount) FROM allocations c
@@ -51,7 +56,31 @@ class ReceiptRepository implements ReceiptQueries {
 
     @Override
     public Optional<Receipt> findByTransaction(String source, String sourceAccount, String externalTxnId) {
-        return single("WHERE source = ? AND source_account = ? AND external_txn_id = ?", source, sourceAccount, externalTxnId);
+        return single("WHERE source = ? AND source_account = ? AND external_txn_id = ?" + NOT_CANCELLED, source, sourceAccount,
+                externalTxnId);
+    }
+
+    /** 같은 외부 거래로 등록한 수납 전부. 취소되지 않은 것이 있으면 맨 앞이고, 취소한 것은 나중에 등록한 것부터다. */
+    List<Receipt> registrations(NewReceipt receipt) {
+        return receipts("""
+                WHERE source = ? AND source_account = ? AND external_txn_id = ?
+                ORDER BY EXISTS (SELECT 1 FROM receipt_returns v WHERE v.receipt_id = receipts.id AND v.source = ?),
+                         recorded_at DESC, id""",
+                receipt.source(), receipt.sourceAccount(), receipt.externalTxnId(), REVERSAL_SOURCE);
+    }
+
+    Optional<Receipt> replacementOf(ReceiptId cancelled) {
+        return single("WHERE replaces_receipt_id = ?", cancelled.value());
+    }
+
+    /** 이 수납이 다시 등록한 것이면 대신한 취소된 수납. */
+    Optional<ReceiptId> replaces(ReceiptId id) {
+        return jdbc.sql("SELECT replaces_receipt_id FROM receipts WHERE id = ? AND replaces_receipt_id IS NOT NULL")
+                .param(id.value()).query(UUID.class).optional().map(ReceiptId::new);
+    }
+
+    boolean cancelled(ReceiptId id) {
+        return findReturn(REVERSAL_SOURCE, id.toString()).isPresent();
     }
 
     @Override
@@ -92,14 +121,25 @@ class ReceiptRepository implements ReceiptQueries {
 
     /** 같은 외부 거래가 있으면 저장하지 않고 {@code false}. 저장 중인 다른 거래가 있으면 끝날 때까지 기다린다. */
     boolean insert(OperationContext context, ReceiptId id, NewReceipt receipt) {
+        return insert(context, id, receipt, null,
+                "ON CONFLICT (source, source_account, external_txn_id) WHERE replaces_receipt_id IS NULL DO NOTHING");
+    }
+
+    /** 취소된 수납을 대신하는 수납을 저장한다. 취소된 수납을 잠근 뒤에 부른다. */
+    void insertReplacement(OperationContext context, ReceiptId id, NewReceipt receipt, ReceiptId cancelled) {
+        insert(context, id, receipt, cancelled, "");
+    }
+
+    private boolean insert(OperationContext context, ReceiptId id, NewReceipt receipt, ReceiptId replaces, String onConflict) {
         return jdbc.sql("""
                 INSERT INTO receipts (id, customer_id, method, source, source_account, external_txn_id, payer_name, proof_ref,
-                                      received_at, gross, operation_id, recorded_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT ON CONSTRAINT uq_receipt_txn DO NOTHING""")
+                                      received_at, gross, operation_id, recorded_at, replaces_receipt_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """ + onConflict)
                 .params(id.value(), receipt.customerId() == null ? null : receipt.customerId().value(), receipt.method().name(),
                         receipt.source(), receipt.sourceAccount(), receipt.externalTxnId(), receipt.payerName(),
                         receipt.proofRef(), SqlTime.toSql(receipt.receivedAt()), receipt.amount().amount(),
-                        context.id().value(), SqlTime.toSql(context.recordedAt()))
+                        context.id().value(), SqlTime.toSql(context.recordedAt()), replaces == null ? null : replaces.value())
                 .update() == 1;
     }
 
@@ -109,14 +149,14 @@ class ReceiptRepository implements ReceiptQueries {
 
     /** @param reverses 취소면 원래 충당, 아니면 {@code null} */
     void insertAllocation(OperationContext context, AllocationId id, Receipt receipt, ReceivableId receivableId, Money amount,
-            AllocationId reverses, String reason) {
+            AllocationId reverses, String reason, PostingDates dates) {
         jdbc.sql("""
                 INSERT INTO allocations (id, receipt_id, receivable_id, customer_id, amount, reverses_allocation_id, reason,
                                          actor_id, operation_id, posting_date, recorded_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
                 .params(id.value(), receipt.id().value(), receivableId.value(), receipt.customerId().value(), amount.amount(),
                         reverses == null ? null : reverses.value(), reason, context.actor().id(), context.id().value(),
-                        context.postingDate(), SqlTime.toSql(context.recordedAt()))
+                        dates.postingDate(), SqlTime.toSql(context.recordedAt()))
                 .update();
     }
 
@@ -172,15 +212,17 @@ class ReceiptRepository implements ReceiptQueries {
     }
 
     /** 저장할 금액을 고치고 그 변동을 기록한다. 둘은 언제나 함께 저장된다. 수납을 잠근 뒤에 부른다. */
-    void saveBalance(OperationContext context, Receipt before, Receipt after, MovementKind kind, MovementSource source) {
+    void saveBalance(OperationContext context, Receipt before, Receipt after, MovementKind kind, MovementSource source,
+            PostingDates dates) {
         jdbc.sql("UPDATE receipts SET returned = ?, allocated = ?, reserved = ? WHERE id = ?")
                 .params(after.returned().amount(), after.allocated().amount(), after.reserved().amount(), after.id().value())
                 .update();
-        appendMovement(context, after, after.available().minus(before.available()), kind, source);
+        appendMovement(context, after, after.available().minus(before.available()), kind, source, dates);
     }
 
     /** @param amount 쓸 수 있는 금액이 늘었으면 양수, 줄었으면 음수 */
-    void appendMovement(OperationContext context, Receipt after, Money amount, MovementKind kind, MovementSource source) {
+    void appendMovement(OperationContext context, Receipt after, Money amount, MovementKind kind, MovementSource source,
+            PostingDates dates) {
         int seq = jdbc.sql("UPDATE receipts SET last_seq = last_seq + 1 WHERE id = ? RETURNING last_seq")
                 .param(after.id().value()).query(Integer.class).single();
         jdbc.sql("""
@@ -189,8 +231,8 @@ class ReceiptRepository implements ReceiptQueries {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
                 .params(UUID.randomUUID(), after.id().value(), seq, context.id().value(), kind.name(), amount.amount(),
                         after.available().amount(), source.allocationId() == null ? null : source.allocationId().value(),
-                        source.returnId(), source.refundId() == null ? null : source.refundId().value(), context.occurredOn(),
-                        context.postingDate(), SqlTime.toSql(context.recordedAt()))
+                        source.returnId(), source.refundId() == null ? null : source.refundId().value(), dates.occurredOn(),
+                        dates.postingDate(), SqlTime.toSql(context.recordedAt()))
                 .update();
     }
 

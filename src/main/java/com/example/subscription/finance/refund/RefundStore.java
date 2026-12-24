@@ -24,13 +24,9 @@ import org.springframework.stereotype.Repository;
 @Repository
 class RefundStore {
 
-    /** 반영하지 못한 강제 반환이 있음을 수납의 변경 이력에 남기는 이름. 이 이력이 있으면 그 수납의 환불을 보내지 않는다. */
-    static final String FORCED_RETURN_HELD = "FORCED_RETURN_HELD";
-
     private static final int PAGE_SIZE = 100;
-    /** {@code %s}는 수납의 번호다. */
-    private static final String BLOCKED = "EXISTS (SELECT 1 FROM audit_logs a WHERE a.entity_type = 'Receipt'"
-            + " AND a.entity_id = %s AND a.action = '" + FORCED_RETURN_HELD + "')";
+    /** 반영하지 못했고 아직 처리하지 않은 강제 반환이 있는가. {@code %s}는 수납의 번호다. */
+    private static final String BLOCKED = "EXISTS (SELECT 1 FROM held_returns h WHERE h.receipt_id = %s AND h.resolution IS NULL)";
 
     private final JdbcClient jdbc;
 
@@ -58,10 +54,12 @@ class RefundStore {
         jdbc.sql("UPDATE refunds SET status = 'UNKNOWN' WHERE id = ?").param(id.value()).update();
     }
 
-    void succeeded(RefundId id, String txnId, Instant at) {
+    /** @param proofRef 담당자가 송금한 환불의 증빙. 결제사로 환불했으면 {@code null} */
+    void succeeded(RefundId id, String txnId, String proofRef, Instant at) {
         jdbc.sql("""
-                UPDATE refunds SET status = 'SUCCEEDED', provider_txn_id = ?, resolved_at = ?, failure_reason = NULL
-                WHERE id = ?""").params(txnId, SqlTime.toSql(at), id.value()).update();
+                UPDATE refunds SET status = 'SUCCEEDED', provider_txn_id = ?, proof_ref = ?, resolved_at = ?,
+                    failure_reason = NULL
+                WHERE id = ?""").params(txnId, proofRef, SqlTime.toSql(at), id.value()).update();
     }
 
     void failed(RefundId id, String reason, Instant at) {
@@ -124,6 +122,6 @@ class RefundStore {
                 row.getString("provider_request_key"), row.getString("provider_txn_id"),
                 new ApprovalId(row.getObject("approval_id", UUID.class)), row.getString("reason"),
                 SqlTime.get(row, "requested_at"), SqlTime.get(row, "dispatched_at"), SqlTime.get(row, "resolved_at"),
-                row.getString("failure_reason"), row.getBoolean("send_blocked"));
+                row.getString("failure_reason"), row.getString("proof_ref"), row.getBoolean("send_blocked"));
     }
 }

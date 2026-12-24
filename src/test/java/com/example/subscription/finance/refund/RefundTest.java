@@ -53,13 +53,14 @@ class RefundTest extends RefundFixture {
     }
 
     @Test
-    void 충당된_돈과_카드가_아닌_수납과_고객이_다른_수납은_환불을_요청할_수_없다() {
+    void 충당된_돈과_0원과_다른_결제사의_수납은_환불을_요청할_수_없다() {
         ReceiptId receipt = paid("pg-1", 10_000, scenario.opened(customer, 8_000));
         assertThatThrownBy(() -> request(receipt, 2_001)).satisfies(is(ErrorCode.BALANCE_CHANGED));
         assertThatThrownBy(() -> request(receipt, 0)).satisfies(is(ErrorCode.INVALID_REQUEST));
-        ReceiptId bank = data.receipt(customer, Money.won(10_000));
-        assertThatThrownBy(() -> request(bank, 1_000)).satisfies(is(ErrorCode.INVALID_REQUEST))
-                .hasMessageContaining("카드로 결제한 수납만");
+        Mockito.doReturn("other").when(provider).code();
+        assertThatThrownBy(() -> request(receipt, 1_000)).satisfies(is(ErrorCode.INVALID_REQUEST))
+                .hasMessageContaining("지금 연결된 결제사");
+        Mockito.doCallRealMethod().when(provider).code();
         assertThat(request(receipt, 2_000).status()).isEqualTo(ApprovalStatus.PENDING);
     }
 
@@ -204,8 +205,10 @@ class RefundTest extends RefundFixture {
         assertThat(refundResult("없는 요청")).isEqualTo(Outcome.NEEDS_REVIEW);
     }
 
+    /** R07_bad_lateforce의 순서: 실패로 풀린 돈을 이미 썼는데 환불이 뒤늦게 성공한다. */
     @Test
-    void 실패로_확정한_환불이_나중에_성공하면_풀린_돈이_남아_있을_때만_반영하고_차이_건을_남긴다() {
+    @TlaInvariant({"R07.R07_08_UnresolvedRefundReserved", "R07.R07_04_ReturnedNotAllocated"})
+    void R07_08_실패로_확정한_환불이_나중에_성공하면_풀린_돈이_남아_있을_때만_반영하고_차이_건을_남긴다() {
         ReceiptId kept = unallocated(10_000);
         Refund first = sent(kept, 10_000, Behavior.DECLINE_TRANSIENT);
         provider.finish("refund:" + first.requestKey());
