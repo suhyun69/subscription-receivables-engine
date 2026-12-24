@@ -11,6 +11,8 @@ import com.example.subscription.common.security.CurrentActor;
 import com.example.subscription.payment.application.CollectionOperationService;
 import com.example.subscription.payment.application.CollectionOperationService.CollectionView;
 import com.example.subscription.payment.application.CollectionOperationService.ConfirmedResult;
+import com.example.subscription.payment.application.LostPaymentService;
+import com.example.subscription.payment.application.LostPaymentService.RegisteredPayment;
 import com.example.subscription.payment.domain.CollectionStatus;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
@@ -31,14 +33,20 @@ class DunningController {
     private static final String REQUEST_KEY = "Idempotency-Key";
 
     private final CollectionOperationService collections;
+    private final LostPaymentService lostPayments;
     private final CurrentActor currentActor;
 
-    DunningController(CollectionOperationService collections, CurrentActor currentActor) {
+    DunningController(CollectionOperationService collections, LostPaymentService lostPayments, CurrentActor currentActor) {
         this.collections = collections;
+        this.lostPayments = lostPayments;
         this.currentActor = currentActor;
     }
 
     record Reason(String reason) {
+    }
+
+    /** @param paymentRequestKey 결제사에 있는 결제 요청 번호. {@code 채권번호-순번} */
+    record LostPayment(String paymentRequestKey, String reason) {
     }
 
     /** @param charged 출금됐는가. 아니면 거래 번호와 시각은 비운다 */
@@ -60,6 +68,14 @@ class DunningController {
     @PostMapping("/dunning-cases/{receivableId}/stop")
     CollectionView stop(@PathVariable UUID receivableId, @RequestHeader(REQUEST_KEY) String key, @RequestBody Reason body) {
         return collections.stop(new ReceivableId(receivableId), body.reason(), key, currentActor.get());
+    }
+
+    /** 복원으로 사라진 카드 결제를 결제사에서 확인해 수납으로 등록한다(Q48). */
+    @PostMapping("/dunning-cases/{receivableId}/lost-payments")
+    RegisteredPayment registerLost(@PathVariable UUID receivableId, @RequestHeader(REQUEST_KEY) String key,
+            @RequestBody LostPayment body) {
+        return lostPayments.register(new ReceivableId(receivableId), body.paymentRequestKey(), body.reason(), key,
+                currentActor.get());
     }
 
     @PostMapping("/payments/{id}/confirm")

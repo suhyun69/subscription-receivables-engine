@@ -14,11 +14,13 @@ import java.util.stream.IntStream;
 
 import com.example.subscription.collections.application.port.NewReceipt;
 import com.example.subscription.common.BusinessException;
+import com.example.subscription.common.ErrorCode;
 import com.example.subscription.common.Money;
 import com.example.subscription.common.id.AttemptId;
 import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.common.tla.TlaInvariant;
 import com.example.subscription.payment.adapter.pg.FakePaymentProvider.Behavior;
+import com.example.subscription.payment.application.port.PaymentProvider.ChargeRequest;
 import com.example.subscription.payment.domain.AttemptStatus;
 import com.example.subscription.payment.domain.CollectionStatus;
 import com.example.subscription.receivables.LedgerScenario;
@@ -144,6 +146,89 @@ class PaymentConcurrencyTest extends PaymentFixture {
         assertThat(provider.approvedCount()).isEqualTo(1);
         assertThat(balance(id)).isZero();
         assertThat(sent(id)).isEqualTo(1);
+        assertThat(collection(id).attemptsSent()).isEqualTo(last(id).direct() ? 0 : 1);
+    }
+
+    /** 회수를 중단하는 거래가 끝나기를 기다렸다가 다시 판단한다. */
+    @Test
+    @TlaInvariant("R04.R04_07_NoSendWhenNothingToCollect")
+    void R04_07_회수를_중단하는_사이에_온_직접_납부는_기다렸다가_거부된다() throws Exception {
+        card();
+        ReceivableId id = opened(10_000);
+        var paid = new CompletableFuture<Object>();
+        in(context -> {
+            schedule.stop(context, id, "상각");
+            pool.execute(() -> {
+                try {
+                    paid.complete(payments.pay(id, key(), me));
+                } catch (Throwable e) {
+                    paid.complete(e);
+                }
+            });
+            awaitBlocked();
+        });
+        assertThat(paid.get(10, TimeUnit.SECONDS)).isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.code()).isEqualTo(ErrorCode.INVALID_STATE));
+        assertThat(attempts(id)).isEmpty();
+        assertThat(provider.approvedCount()).isZero();
+    }
+
+    @Test
+    void 정지하려는_사이에_미수를_내면_정지하지_않는다() throws Exception {
+        ReceivableId id = opened(10_000);
+        processor.collectDue();
+        on(8);
+        var suspended = new CompletableFuture<Object>();
+        in(context -> {
+            settlement.settleConfirmedPayment(context, new NewReceipt(customer, NewReceipt.Method.BANK_TRANSFER, "bank",
+                    "account-1", key(), "입금자", "proof", time.now(), Money.won(10_000)), id);
+            pool.execute(() -> {
+                try {
+                    transactions.suspendIfMethodWaitOver(id);
+                    suspended.complete("정지함");
+                } catch (Throwable e) {
+                    suspended.complete(e);
+                }
+            });
+            awaitBlocked();
+        });
+        assertThat(suspended.get(10, TimeUnit.SECONDS)).isInstanceOf(NothingToDo.class);
+        assertThat(subscriptionStatus(id)).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void 여러_작업이_동시에_확인해도_이용정지는_한_번만_판단한다() {
+        ReceivableId id = opened(10_000);
+        processor.collectDue();
+        on(8);
+        concurrently(8, i -> {
+            processor.suspendUnpaidWaitingForMethod();
+            return true;
+        });
+        assertThat(subscriptionStatus(id)).isEqualTo("SUSPENDED");
+        assertThat(count("audit_logs WHERE action = 'PAYMENT_METHOD_WAIT_ENDED'")).isEqualTo(1);
+    }
+
+    /** 등록하는 여러 요청과 결제사의 알림이 겹친다. 시도의 행이 남아 있지 않은 경우다. */
+    @Test
+    void 사라진_결제를_동시에_등록해도_수납은_하나다() {
+        card();
+        ReceivableId id = opened(10_000);
+        String lost = id + "-1";
+        provider.charge(new ChargeRequest(lost, "tok", Money.won(10_000)));
+        in(gate::turnOff);
+        List<Boolean> created = concurrently(8, i -> {
+            if (i == 0) {
+                processor.receive(lost);
+                return false;
+            }
+            return lostPayments.register(id, lost, "복원", key(), LedgerScenario.KIM).created();
+        });
+        assertThat(created).containsOnlyOnce(true);
+        assertThat(count("receipts")).isEqualTo(1);
+        assertThat(attempts(id)).containsExactly(AttemptStatus.SUCCEEDED);
+        assertThat(collection(id).attemptsSent()).isEqualTo(1);
+        assertThat(balance(id)).isZero();
     }
 
     private <T> List<T> concurrently(int threads, IntFunction<T> task) {

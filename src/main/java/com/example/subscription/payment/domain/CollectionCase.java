@@ -16,18 +16,20 @@ import com.example.subscription.common.tla.TlaVariable;
  *
  * @param initialCollectionDate 재시도 간격을 세는 기준일. 끝난 회수를 다시 시작하면 바뀐다(Q34)
  * @param nextAttemptOn         다음 자동결제일. 결제를 보내고 결과를 기다리는 동안에는 그 결제의 예정일이 남아 있다.
- *                              비어 있으면 자동결제 일정이 없는 것이라, 고객이 직접 낸 결제가 실패해도 다시 결제하지 않는다
- * @param attemptsSent          보낸 결제의 수. 다시 시작하거나 수단을 바꿔도 줄지 않는다(R04-02)
+ *                              비어 있으면 자동결제 일정이 없다
+ * @param attemptsSent          보낸 자동결제의 수. 고객이 직접 낸 것은 세지 않는다(Q47). 다시 시작하거나 수단을 바꿔도 줄지 않는다(R04-02)
  * @param maxAttempts           첫 결제와 재시도를 합친 한도
+ * @param methodWaitEndedOn     수단 변경을 기다리다 지나 이용정지를 이미 판단한 마지막 재시도일(Q46). 없으면 {@code null}
  */
 public record CollectionCase(ReceivableId receivableId, CustomerId customerId, PolicyVersionId dunningPolicyId,
         LocalDate initialCollectionDate, LocalDate nextAttemptOn, @TlaVariable("R04.used") int attemptsSent,
-        @TlaConstant("R04.MaxRetry") int maxAttempts, @TlaVariable("R04.stopped") CollectionStatus status, String stopReason) {
+        @TlaConstant("R04.MaxRetry") int maxAttempts, @TlaVariable("R04.stopped") CollectionStatus status, String stopReason,
+        LocalDate methodWaitEndedOn) {
 
     public static CollectionCase scheduled(ReceivableId receivableId, CustomerId customerId, PolicyVersionId dunningPolicyId,
             LocalDate collectionDate, int maxRetries) {
         return new CollectionCase(receivableId, customerId, dunningPolicyId, collectionDate, collectionDate, 0,
-                1 + maxRetries, CollectionStatus.SCHEDULED, null);
+                1 + maxRetries, CollectionStatus.SCHEDULED, null, null);
     }
 
     public int remainingAttempts() {
@@ -73,6 +75,23 @@ public record CollectionCase(ReceivableId receivableId, CustomerId customerId, P
                 .filter(slot -> after == null || slot.isAfter(after));
     }
 
+    /** 이 기준일로 세는 마지막 재시도일(Q06). */
+    public LocalDate lastRetryDay(List<Integer> retryAfterDays) {
+        return initialCollectionDate.plusDays(retryAfterDays.stream().mapToInt(Integer::intValue).max().orElse(0));
+    }
+
+    /** 수단이 바뀌지 않은 채 마지막 재시도일이 지났는데 아직 이용정지를 판단하지 않았는가(Q46). */
+    public boolean methodWaitOver(List<Integer> retryAfterDays, LocalDate today) {
+        LocalDate last = lastRetryDay(retryAfterDays);
+        return status == CollectionStatus.NEEDS_METHOD && today.isAfter(last) && !last.equals(methodWaitEndedOn);
+    }
+
+    /** 이용정지를 판단했다. 며칠 뒤에 다시 확인해도, 담당자가 정지를 푼 뒤에도 같은 일로 다시 정지하지 않는다. */
+    public CollectionCase methodWaitEnded(List<Integer> retryAfterDays) {
+        return new CollectionCase(receivableId, customerId, dunningPolicyId, initialCollectionDate, nextAttemptOn, attemptsSent,
+                maxAttempts, status, stopReason, lastRetryDay(retryAfterDays));
+    }
+
     public CollectionCase sent() {
         return with(initialCollectionDate, nextAttemptOn, attemptsSent + 1, CollectionStatus.IN_FLIGHT);
     }
@@ -100,7 +119,7 @@ public record CollectionCase(ReceivableId receivableId, CustomerId customerId, P
 
     public CollectionCase stopped(String reason) {
         return new CollectionCase(receivableId, customerId, dunningPolicyId, initialCollectionDate, null, attemptsSent,
-                maxAttempts, CollectionStatus.STOPPED, reason);
+                maxAttempts, CollectionStatus.STOPPED, reason, methodWaitEndedOn);
     }
 
     /**
@@ -129,6 +148,7 @@ public record CollectionCase(ReceivableId receivableId, CustomerId customerId, P
     }
 
     private CollectionCase with(LocalDate initial, LocalDate next, int sent, CollectionStatus changed) {
-        return new CollectionCase(receivableId, customerId, dunningPolicyId, initial, next, sent, maxAttempts, changed, stopReason);
+        return new CollectionCase(receivableId, customerId, dunningPolicyId, initial, next, sent, maxAttempts, changed, stopReason,
+                methodWaitEndedOn);
     }
 }

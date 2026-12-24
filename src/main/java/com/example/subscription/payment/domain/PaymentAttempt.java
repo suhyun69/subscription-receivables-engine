@@ -14,12 +14,29 @@ import com.example.subscription.payment.application.port.FailureClass;
 /**
  * 출금 요청 한 건. 금액, 결제수단, 요청 번호는 만든 뒤에 바뀌지 않는다. 다시 보내도 같은 요청이다.
  *
+ * @param paymentMethodId 결제수단. 복원으로 사라진 결제를 다시 등록했으면 알 수 없어 {@code null}
  * @param dispatchedAt 마지막으로 보내기로 저장한 시각. 보내지 않았으면 {@code null}
  */
-public record PaymentAttempt(AttemptId id, ReceivableId receivableId, CustomerId customerId, int attemptNo, Money amount,
-        String provider, PaymentMethodId paymentMethodId, String requestKey,
+public record PaymentAttempt(AttemptId id, ReceivableId receivableId, CustomerId customerId, int attemptNo, AttemptKind kind,
+        Money amount, String provider, PaymentMethodId paymentMethodId, String requestKey,
         @TlaVariable({"R03.st", "R04.st"}) AttemptStatus status, FailureClass failureClass, String providerTxnId,
         ReceiptId receiptId, Instant preparedAt, Instant dispatchedAt, Instant resolvedAt) {
+
+    /**
+     * 복원으로 사라진 결제를 결제사가 승인했다고 확인했다(Q48). 보낸 시각은 승인된 시각으로 본다.
+     *
+     * @param requestKey 사라진 시도의 요청 번호
+     */
+    public static PaymentAttempt recovered(ReceivableId receivableId, CustomerId customerId, int attemptNo, String provider,
+            String requestKey, Money amount, String txnId, ReceiptId receipt, Instant approvedAt, Instant at) {
+        return new PaymentAttempt(AttemptId.newId(), receivableId, customerId, attemptNo, AttemptKind.RECOVERED, amount, provider,
+                null, requestKey, AttemptStatus.SUCCEEDED, null, txnId, receipt, approvedAt, approvedAt, at);
+    }
+
+    /** 고객이 직접 낸 결제인가. 자동결제의 횟수와 일정에 영향을 주지 않는다(Q47). */
+    public boolean direct() {
+        return kind == AttemptKind.DIRECT;
+    }
 
     /** 보냈거나 보냈을 수 있는데 결과를 모른다. */
     public boolean awaitingResult() {
@@ -53,7 +70,7 @@ public record PaymentAttempt(AttemptId id, ReceivableId receivableId, CustomerId
 
     private PaymentAttempt with(AttemptStatus changed, FailureClass failure, String txnId, ReceiptId receipt, Instant dispatched,
             Instant resolved) {
-        return new PaymentAttempt(id, receivableId, customerId, attemptNo, amount, provider, paymentMethodId, requestKey,
-                changed, failure, txnId, receipt, preparedAt, dispatched, resolved);
+        return new PaymentAttempt(id, receivableId, customerId, attemptNo, kind, amount, provider, paymentMethodId,
+                requestKey, changed, failure, txnId, receipt, preparedAt, dispatched, resolved);
     }
 }

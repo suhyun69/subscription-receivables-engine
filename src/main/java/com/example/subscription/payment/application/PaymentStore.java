@@ -21,6 +21,7 @@ import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.finance.application.port.AuditEntry;
 import com.example.subscription.finance.application.port.OperationContext;
 import com.example.subscription.payment.application.port.FailureClass;
+import com.example.subscription.payment.domain.AttemptKind;
 import com.example.subscription.payment.domain.AttemptStatus;
 import com.example.subscription.payment.domain.CollectionCase;
 import com.example.subscription.payment.domain.CollectionStatus;
@@ -72,9 +73,9 @@ class PaymentStore {
         }
         jdbc.sql("""
                 UPDATE collection_cases SET initial_collection_date = ?, next_attempt_on = ?, attempts_sent = ?, status = ?,
-                    stop_reason = ? WHERE receivable_id = ?""")
+                    stop_reason = ?, method_wait_ended_on = ? WHERE receivable_id = ?""")
                 .params(after.initialCollectionDate(), after.nextAttemptOn(), after.attemptsSent(), after.status().name(),
-                        after.stopReason(), after.receivableId().value()).update();
+                        after.stopReason(), after.methodWaitEndedOn(), after.receivableId().value()).update();
         audit(context, action, before, after);
     }
 
@@ -97,6 +98,13 @@ class PaymentStore {
     List<ReceivableId> idleCases(UUID after, int limit) {
         return jdbc.sql("""
                 SELECT receivable_id FROM collection_cases WHERE status IN ('NEEDS_METHOD', 'EXHAUSTED') AND receivable_id > ?
+                ORDER BY receivable_id LIMIT ?""").params(after, limit)
+                .query(UUID.class).list().stream().map(ReceivableId::new).toList();
+    }
+
+    List<ReceivableId> casesNeedingMethod(UUID after, int limit) {
+        return jdbc.sql("""
+                SELECT receivable_id FROM collection_cases WHERE status = 'NEEDS_METHOD' AND receivable_id > ?
                 ORDER BY receivable_id LIMIT ?""").params(after, limit)
                 .query(UUID.class).list().stream().map(ReceivableId::new).toList();
     }
@@ -166,16 +174,26 @@ class PaymentStore {
                 .params(SqlTime.toSql(sentBefore), after, limit).query(UUID.class).list().stream().map(AttemptId::new).toList();
     }
 
-    void insert(OperationContext context, PaymentAttempt created) {
+    /** 새 시도의 순번. 복원으로 앞 번호가 빠져 있을 수 있어 개수가 아니라 마지막 번호로 정한다. */
+    int nextAttemptNo(ReceivableId id) {
+        return jdbc.sql("SELECT coalesce(max(attempt_no), 0) + 1 FROM payment_attempts WHERE receivable_id = ?")
+                .param(id.value()).query(Integer.class).single();
+    }
+
+    void insert(OperationContext context, String action, PaymentAttempt created) {
         context.requireCustomer(created.customerId());
         jdbc.sql("""
-                INSERT INTO payment_attempts (id, receivable_id, customer_id, attempt_no, amount, provider, payment_method_id,
-                    provider_request_key, status, prepared_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+                INSERT INTO payment_attempts (id, receivable_id, customer_id, attempt_no, kind, amount, provider,
+                    payment_method_id, provider_request_key, status, provider_txn_id, receipt_id, prepared_at, dispatched_at,
+                    resolved_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
                 .params(created.id().value(), created.receivableId().value(), created.customerId().value(), created.attemptNo(),
-                        created.amount().amount(), created.provider(), created.paymentMethodId().value(), created.requestKey(),
-                        created.status().name(), SqlTime.toSql(created.preparedAt())).update();
-        audit(context, "PAYMENT_PREPARED", null, created);
+                        created.kind().name(), created.amount().amount(), created.provider(),
+                        created.paymentMethodId() == null ? null : created.paymentMethodId().value(), created.requestKey(),
+                        created.status().name(), created.providerTxnId(),
+                        created.receiptId() == null ? null : created.receiptId().value(), SqlTime.toSql(created.preparedAt()),
+                        SqlTime.toSql(created.dispatchedAt()), SqlTime.toSql(created.resolvedAt())).update();
+        audit(context, action, null, created);
     }
 
     void save(OperationContext context, String action, PaymentAttempt before, PaymentAttempt after) {
@@ -226,17 +244,18 @@ class PaymentStore {
                 new PolicyVersionId(row.getObject("dunning_policy_id", UUID.class)),
                 row.getObject("initial_collection_date", LocalDate.class), row.getObject("next_attempt_on", LocalDate.class),
                 row.getInt("attempts_sent"), row.getInt("max_attempts"), CollectionStatus.valueOf(row.getString("status")),
-                row.getString("stop_reason"));
+                row.getString("stop_reason"), row.getObject("method_wait_ended_on", LocalDate.class));
     }
 
     private static PaymentAttempt attempt(ResultSet row, int n) throws SQLException {
         String failure = row.getString("failure_class");
+        UUID method = row.getObject("payment_method_id", UUID.class);
         UUID receipt = row.getObject("receipt_id", UUID.class);
         return new PaymentAttempt(new AttemptId(row.getObject("id", UUID.class)),
                 new ReceivableId(row.getObject("receivable_id", UUID.class)),
                 new CustomerId(row.getObject("customer_id", UUID.class)), row.getInt("attempt_no"),
-                Money.won(row.getLong("amount")), row.getString("provider"),
-                new PaymentMethodId(row.getObject("payment_method_id", UUID.class)), row.getString("provider_request_key"),
+                AttemptKind.valueOf(row.getString("kind")), Money.won(row.getLong("amount")), row.getString("provider"),
+                method == null ? null : new PaymentMethodId(method), row.getString("provider_request_key"),
                 AttemptStatus.valueOf(row.getString("status")), failure == null ? null : FailureClass.valueOf(failure),
                 row.getString("provider_txn_id"), receipt == null ? null : new ReceiptId(receipt),
                 SqlTime.get(row, "prepared_at"), SqlTime.get(row, "dispatched_at"), SqlTime.get(row, "resolved_at"));

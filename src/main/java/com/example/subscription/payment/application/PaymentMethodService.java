@@ -66,7 +66,9 @@ public class PaymentMethodService {
         });
     }
 
-    private void resume(OperationContext context, CollectionCase collection) {
+    private void resume(OperationContext context, CollectionCase waiting) {
+        // 이용정지 작업보다 먼저 수단을 바꿔도 마지막 재시도일은 이미 지났다.
+        CollectionCase collection = rules.suspendIfMethodWaitOver(context, waiting);
         var next = collection.upcomingSlot(rules.retryAfterDays(collection), rules.lastSentOn(collection.receivableId()),
                 context.today());
         store.save(context, "COLLECTION_RESUMED", collection,

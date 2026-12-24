@@ -158,7 +158,7 @@ class CollectionScheduleTest extends PaymentFixture {
         // 고객이 직접 내는 것은 된다. 실패해도 자동으로 이어지지 않는다.
         provider.willRespond(Behavior.DECLINE_LIMIT);
         payments.pay(closed, key(), me);
-        assertThat(status(closed)).isEqualTo(CollectionStatus.EXHAUSTED);
+        assertThat(status(closed)).isEqualTo(CollectionStatus.CLOSED);
         assertThat(subscriptionStatus(closed)).isEqualTo("ACTIVE");
         for (int day = 9; day <= 12; day++) {
             collectOn(day);

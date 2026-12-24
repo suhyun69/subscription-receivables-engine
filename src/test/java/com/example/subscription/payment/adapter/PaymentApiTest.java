@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import com.example.subscription.common.Money;
 import com.example.subscription.common.id.CustomerId;
 import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.integration.application.port.InboxHandler;
@@ -26,6 +27,7 @@ import com.example.subscription.payment.adapter.pg.FakePaymentProvider;
 import com.example.subscription.payment.adapter.pg.FakePaymentProvider.Behavior;
 import com.example.subscription.payment.application.PaymentProcessor;
 import com.example.subscription.payment.application.port.CollectionSchedule;
+import com.example.subscription.payment.application.port.PaymentProvider.ChargeRequest;
 import com.example.subscription.receivables.LedgerScenario;
 import com.example.subscription.testing.IntegrationTest;
 import com.example.subscription.testing.TestData;
@@ -142,6 +144,20 @@ class PaymentApiTest {
         send("/admin/payments/" + attempt + "/confirm", """
                 {"charged": true, "txnId": "t-1", "occurredAt": "2026-03-02T00:59:00Z", "proofRef": "화면", "reason": "확인"}""",
                 staff("COLLECTION_OPERATOR")).andExpect(status().isOk()).andExpect(jsonPath("$.remaining.amount").value(0));
+    }
+
+    @Test
+    void 재무_담당자가_결제사에_있는_사라진_결제를_수납으로_등록한다() throws Exception {
+        ReceivableId id = opened();
+        provider.charge(new ChargeRequest(id + "-1", TOKEN, Money.won(10_000)));
+        String path = "/admin/dunning-cases/" + id + "/lost-payments";
+        String body = "{\"paymentRequestKey\": \"%s-1\", \"reason\": \"복원 뒤 대조\"}".formatted(id);
+        send(path, body, staff("COLLECTION_OPERATOR")).andExpect(status().isForbidden());
+        send(path, "{\"reason\": \"복원\"}", staff("FINANCE_OPERATOR")).andExpect(status().isBadRequest());
+        send(path, body, staff("FINANCE_OPERATOR")).andExpect(status().isOk()).andExpect(jsonPath("$.created").value(true))
+                .andExpect(jsonPath("$.amount.amount").value(10_000)).andExpect(jsonPath("$.remaining.amount").value(0));
+        send(path, body, staff("FINANCE_OPERATOR")).andExpect(status().isOk()).andExpect(jsonPath("$.created").value(false));
+        assertThat(count("receipts")).isEqualTo(1);
     }
 
     @Test

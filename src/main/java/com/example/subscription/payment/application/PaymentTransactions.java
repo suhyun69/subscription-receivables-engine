@@ -15,6 +15,7 @@ import com.example.subscription.common.BusinessTime;
 import com.example.subscription.common.ErrorCode;
 import com.example.subscription.common.Money;
 import com.example.subscription.common.id.AttemptId;
+import com.example.subscription.common.id.CustomerId;
 import com.example.subscription.common.id.ReceiptId;
 import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.common.security.Actor;
@@ -30,6 +31,7 @@ import com.example.subscription.finance.application.port.Settlement;
 import com.example.subscription.payment.application.port.FailureClass;
 import com.example.subscription.payment.application.port.PaymentProvider;
 import com.example.subscription.payment.application.port.PaymentProvider.Result;
+import com.example.subscription.payment.domain.AttemptKind;
 import com.example.subscription.payment.domain.AttemptStatus;
 import com.example.subscription.payment.domain.CollectionCase;
 import com.example.subscription.payment.domain.CollectionStatus;
@@ -131,19 +133,23 @@ class PaymentTransactions {
                 store.save(context, "PAYMENT_METHOD_NEEDED", collection, collection.needsMethod());
                 return new Prepared(null);
             }
-            return new Prepared(create(context, receivable, method).id());
+            return new Prepared(create(context, receivable, method, AttemptKind.AUTOMATIC).id());
         });
     }
 
     /** 새 시도를 저장한다. 그 채권의 남은 금액 전부다(Q21). */
-    PaymentAttempt create(OperationContext context, Receivable receivable, PaymentMethod method) {
-        int number = store.attemptsOf(receivable.id()).size() + 1;
+    PaymentAttempt create(OperationContext context, Receivable receivable, PaymentMethod method, AttemptKind kind) {
+        int number = store.nextAttemptNo(receivable.id());
         // 채권과 순번으로 정한다. 백업에서 복원해 같은 시도를 다시 만들어도 결제사가 두 번 출금하지 않는다.
-        var attempt = new PaymentAttempt(AttemptId.newId(), receivable.id(), receivable.customerId(), number,
-                receivable.balance(), method.provider(), method.id(), receivable.id() + "-" + number, AttemptStatus.PREPARED,
-                null, null, null, context.recordedAt(), null, null);
-        store.insert(context, attempt);
+        var attempt = new PaymentAttempt(AttemptId.newId(), receivable.id(), receivable.customerId(), number, kind,
+                receivable.balance(), method.provider(), method.id(), requestKey(receivable.id(), number),
+                AttemptStatus.PREPARED, null, null, null, context.recordedAt(), null, null);
+        store.insert(context, "PAYMENT_PREPARED", attempt);
         return attempt;
+    }
+
+    static String requestKey(ReceivableId id, int attemptNo) {
+        return id + "-" + attemptNo;
     }
 
     PaymentMethod usableMethod(CollectionCase collection) {
@@ -177,17 +183,17 @@ class PaymentTransactions {
                 store.save(context, "PAYMENT_NOT_SENT", attempt, attempt.cancelled(context.recordedAt()));
                 return new Dispatched(false);
             }
-            startSending(context, collection, attempt);
+            startSending(context, attempt);
+            store.save(context, "COLLECTION_ATTEMPTED", collection, collection.sent());
             return new Dispatched(true);
         }).send();
     }
 
-    /** 받을 돈과 회수 상태를 확인한 거래에서 부른다. 새 출금 요청이므로 횟수를 센다(Q06). */
+    /** 받을 돈과 회수 상태를 확인한 거래에서 부른다. 자동결제면 부르는 쪽이 횟수를 센다(Q06, Q47). */
     @TlaAction({"R03.NewAttempt", "R08.Charge"})
-    void startSending(OperationContext context, CollectionCase collection, PaymentAttempt attempt) {
+    void startSending(OperationContext context, PaymentAttempt attempt) {
         gate.requireOpen(context);
         store.save(context, "PAYMENT_DISPATCHED", attempt, attempt.dispatching(context.recordedAt()));
-        store.save(context, "COLLECTION_ATTEMPTED", collection, collection.sent());
     }
 
     /** 응답을 받지 못했다. 실패로 보지 않고 확인될 때까지 새 결제를 막는다(R03-04, R04-01). */
@@ -226,7 +232,7 @@ class PaymentTransactions {
             CollectionCase collection = store.collectionCase(attempt.receivableId());
             Receivable receivable = receivables.get(attempt.receivableId());
             PaymentMethod method = usableMethod(collection);
-            boolean automaticButFinished = collection.automatic() && rules.finished(receivable);
+            boolean automaticButFinished = !attempt.direct() && collection.automatic() && rules.finished(receivable);
             if (collection.status() == CollectionStatus.STOPPED || automaticButFinished
                     || receivable.balance().compareTo(attempt.amount()) < 0
                     || method == null || !method.id().equals(attempt.paymentMethodId())) {
@@ -297,13 +303,9 @@ class PaymentTransactions {
     /** 수납하고 남은 잔액까지 충당한다. 보내지 않았거나 실패로 알던 결제였으면 차이 건으로도 등록한다(Q03). */
     @TlaAction("R09.CardPays")
     private void succeed(OperationContext context, PaymentAttempt attempt, Result.Succeeded result, Evidence evidence) {
-        var receipt = new NewReceipt(attempt.customerId(), NewReceipt.Method.CARD, attempt.provider(), provider.merchantId(),
-                result.txnId(), null, evidence.proofRef(), result.occurredAt(), result.amount());
-        ReceiptId receiptId = settlement.settleConfirmedPayment(context, receipt, attempt.receivableId());
+        ReceiptId receiptId = settle(context, attempt.receivableId(), attempt.customerId(), result, evidence.proofRef());
         store.save(context, "PAYMENT_SUCCEEDED", attempt, attempt.succeeded(result.txnId(), receiptId, context.recordedAt()));
-        Receivable receivable = receivables.get(attempt.receivableId());
-        context.publish(event(EventType.PAYMENT_SUCCEEDED, attempt, result.amount(),
-                Map.of("balanceMinor", receivable.balance().amount())));
+        publishSuccess(context, attempt, result.amount());
 
         Set<DifferenceCategory> differences = EnumSet.noneOf(DifferenceCategory.class);
         if (!attempt.awaitingResult()) {
@@ -319,12 +321,25 @@ class PaymentTransactions {
                     "내부 상태 " + attempt.status() + "인 결제가 승인된 것으로 확인됨. 요청 " + attempt.amount().amount()
                             + "원, 승인 " + result.amount().amount() + "원");
         }
-        continueAfterSuccess(context, attempt, receivable);
+        continueAfterSuccess(context, attempt, attempt.dispatchedAt() == null);
     }
 
-    private void continueAfterSuccess(OperationContext context, PaymentAttempt attempt, Receivable receivable) {
+    private ReceiptId settle(OperationContext context, ReceivableId id, CustomerId customer, Result.Succeeded result,
+            String proofRef) {
+        return settlement.settleConfirmedPayment(context, new NewReceipt(customer, NewReceipt.Method.CARD, provider.code(),
+                provider.merchantId(), result.txnId(), null, proofRef, result.occurredAt(), result.amount()), id);
+    }
+
+    private void publishSuccess(OperationContext context, PaymentAttempt attempt, Money amount) {
+        context.publish(event(EventType.PAYMENT_SUCCEEDED, attempt, amount,
+                Map.of("balanceMinor", receivables.get(attempt.receivableId()).balance().amount())));
+    }
+
+    /** @param uncounted 보낸 줄 몰라서 횟수에 넣지 않은 결제인가 */
+    private void continueAfterSuccess(OperationContext context, PaymentAttempt attempt, boolean uncounted) {
+        Receivable receivable = receivables.get(attempt.receivableId());
         CollectionCase before = store.collectionCase(attempt.receivableId());
-        CollectionCase collection = attempt.dispatchedAt() == null ? before.countedLate() : before;
+        CollectionCase collection = uncounted ? before.countedLate() : before;
         store.save(context, "COLLECTION_ATTEMPTED", before, collection);
         if (collection.status() == CollectionStatus.STOPPED || collection.status() == CollectionStatus.CLOSED) {
             return;
@@ -361,6 +376,10 @@ class PaymentTransactions {
     private void fail(OperationContext context, PaymentAttempt attempt, FailureClass failure) {
         store.save(context, "PAYMENT_FAILED", attempt, attempt.failed(failure, context.recordedAt()));
         context.publish(event(EventType.PAYMENT_FAILED, attempt, attempt.amount(), Map.of("failureClass", failure.name())));
+        if (attempt.direct()) {
+            // 자동결제의 횟수와 예정일을 그대로 두고, 이 실패로 이용을 정지하지도 않는다(Q47).
+            return;
+        }
 
         CollectionCase collection = store.collectionCase(attempt.receivableId());
         if (!collection.awaitingResult()) {
@@ -384,6 +403,67 @@ class PaymentTransactions {
             CollectionCase scheduled = store.collectionCase(attempt.receivableId());
             store.save(context, "PAYMENT_METHOD_NEEDED", scheduled, scheduled.needsMethod());
         }
+    }
+
+    /** 수단이 바뀌기를 기다리던 회수의 마지막 재시도일이 지났으면 이용을 정지한다(Q46). */
+    void suspendIfMethodWaitOver(ReceivableId id) {
+        var command = new OperationCommand(OperationType.SUSPEND_SUBSCRIPTION, UUID.randomUUID().toString(),
+                new Target(id.value()), SYSTEM, store.collectionCase(id).customerId(), null, null);
+        operations.execute(command, Void.class, context -> {
+            CollectionCase collection = store.collectionCase(id);
+            if (rules.suspendIfMethodWaitOver(context, collection).equals(collection)) {
+                throw new NothingToDo("정지할 때가 아니거나 이미 판단했다");
+            }
+            return null;
+        });
+    }
+
+    /**
+     * 복원으로 사라진 결제를 결제사에서 확인한 대로 수납으로 등록한다(Q48). 시도가 남아 있으면 그 결과로 반영하고,
+     * 시도까지 사라졌으면 다시 만든다. 같은 순번을 다시 쓰지 않아야 다음 결제가 새 요청이 된다.
+     *
+     * @param attemptNo 결제 요청 번호의 순번
+     * @return 새로 등록했는가. 거짓이면 이미 수납에 반영돼 있다
+     */
+    @TlaAction("R08.RegisterLost")
+    boolean registerLost(ReceivableId id, int attemptNo, Result.Succeeded result, String reason, String operationKey, Actor actor) {
+        record Request(UUID receivableId, int attemptNo, String txnId, Money amount, Instant occurredAt) {
+        }
+        record Registered(boolean created) {
+        }
+        String requestKey = requestKey(id, attemptNo);
+        var command = new OperationCommand(OperationType.RESOLVE_PAYMENT, operationKey,
+                new Request(id.value(), attemptNo, result.txnId(), result.amount(), result.occurredAt()), actor,
+                store.collectionCase(id).customerId(), BusinessTime.dateOf(result.occurredAt()), reason);
+        var evidence = new Evidence(result, actor, operationKey, "결제사 조회 " + requestKey, reason);
+        try {
+            return operations.execute(command, Registered.class, context -> {
+                PaymentAttempt known = store.findAttempt(provider.code(), requestKey).orElse(null);
+                if (known == null) {
+                    recover(context, id, attemptNo, result, evidence);
+                    return new Registered(true);
+                }
+                switch (alreadyKnown(known, result)) {
+                    case APPLIED -> succeed(context, known, result, evidence);
+                    case ALREADY -> throw new NothingToDo("이미 반영한 결제다");
+                    case CONFLICT -> throw new BusinessException(ErrorCode.INVALID_STATE, "같은 요청이 다른 거래로 이미 수납돼 있다");
+                }
+                return new Registered(true);
+            }).created();
+        } catch (NothingToDo e) {
+            return false;
+        }
+    }
+
+    /** 누락은 대사가 차이 건으로 다루므로 여기서 따로 만들지 않는다. */
+    private void recover(OperationContext context, ReceivableId id, int attemptNo, Result.Succeeded result, Evidence evidence) {
+        CollectionCase collection = store.collectionCase(id);
+        ReceiptId receipt = settle(context, id, collection.customerId(), result, evidence.proofRef());
+        PaymentAttempt attempt = PaymentAttempt.recovered(id, collection.customerId(), attemptNo, provider.code(),
+                requestKey(id, attemptNo), result.amount(), result.txnId(), receipt, result.occurredAt(), context.recordedAt());
+        store.insert(context, "PAYMENT_RECOVERED", attempt);
+        publishSuccess(context, attempt, result.amount());
+        continueAfterSuccess(context, attempt, true);
     }
 
     /** 다음 결제일을 기다리지 않는 회수에 받을 돈이 없어졌으면 닫는다. */

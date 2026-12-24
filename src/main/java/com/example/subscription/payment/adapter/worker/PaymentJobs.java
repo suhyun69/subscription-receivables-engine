@@ -35,6 +35,11 @@ class PaymentJobs {
     }
 
     @Scheduled(fixedDelay = 1, timeUnit = TimeUnit.HOURS)
+    void suspendUnpaidWaitingForMethod() {
+        processor.suspendUnpaidWaitingForMethod();
+    }
+
+    @Scheduled(fixedDelay = 1, timeUnit = TimeUnit.HOURS)
     void notifyOverdue() {
         overdue.notifyOverdue();
     }

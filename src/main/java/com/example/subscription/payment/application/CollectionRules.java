@@ -15,6 +15,7 @@ import com.example.subscription.payment.domain.CollectionHistory;
 import com.example.subscription.payment.domain.PaymentAttempt;
 import com.example.subscription.receivables.application.port.Receivable;
 import com.example.subscription.receivables.application.port.ReceivableQueries;
+import com.example.subscription.subscription.application.port.SubscriptionCommands;
 import org.springframework.stereotype.Component;
 
 /** 회수를 바꾸는 여러 거래가 함께 쓰는 판단. 고객 락을 잡은 거래 안에서 부른다. */
@@ -24,11 +25,14 @@ class CollectionRules {
     private final PaymentStore store;
     private final ReceivableQueries receivables;
     private final CatalogQueries catalog;
+    private final SubscriptionCommands subscriptions;
 
-    CollectionRules(PaymentStore store, ReceivableQueries receivables, CatalogQueries catalog) {
+    CollectionRules(PaymentStore store, ReceivableQueries receivables, CatalogQueries catalog,
+            SubscriptionCommands subscriptions) {
         this.store = store;
         this.receivables = receivables;
         this.catalog = catalog;
+        this.subscriptions = subscriptions;
     }
 
     /** 받을 돈이 없거나, 다 받은 뒤 충당 취소나 상각 취소로만 되살아난 채권이다. 자동으로 결제하지 않는다(Q09, Q39). */
@@ -46,10 +50,29 @@ class CollectionRules {
         return catalog.dunningPolicy(collection.dunningPolicyId()).retryAfterDays();
     }
 
-    /** 마지막으로 결제를 보낸 날(서울). 없으면 {@code null}. */
+    /** 마지막으로 자동결제를 보낸 날(서울). 없으면 {@code null}. 고객이 직접 낸 날은 예정일을 바꾸지 않는다(Q47). */
     LocalDate lastSentOn(ReceivableId id) {
-        return store.attemptsOf(id).stream().map(PaymentAttempt::dispatchedAt).filter(Objects::nonNull)
+        return store.attemptsOf(id).stream().filter(attempt -> !attempt.direct()).map(PaymentAttempt::dispatchedAt).filter(Objects::nonNull)
                 .max(Comparator.naturalOrder()).map(BusinessTime::dateOf).orElse(null);
+    }
+
+    /**
+     * 수단이 바뀌지 않은 채 마지막 재시도일이 지났고 미수가 남았으면 이용을 정지한다(Q46). 횟수가 남았어도 그렇다.
+     * 충당 취소로 되살아난 미수로는 정지하지 않고(Q39), 고객이 직접 낸 결제의 결과를 모르면 나올 때까지 미룬다.
+     *
+     * @return 판단을 마친 회수. 아직 때가 아니면 {@code collection} 그대로다
+     */
+    CollectionCase suspendIfMethodWaitOver(OperationContext context, CollectionCase collection) {
+        List<Integer> retryAfterDays = retryAfterDays(collection);
+        Receivable receivable = receivables.get(collection.receivableId());
+        if (!collection.methodWaitOver(retryAfterDays, context.today()) || finished(receivable)
+                || store.unresolvedAttempt(collection.receivableId()).isPresent()) {
+            return collection;
+        }
+        CollectionCase ended = collection.methodWaitEnded(retryAfterDays);
+        store.save(context, "PAYMENT_METHOD_WAIT_ENDED", collection, ended);
+        subscriptions.suspendForArrears(context, receivable.subscriptionId());
+        return ended;
     }
 
     /** 결제일이 지나도 더 보낼 것이 없게 닫는다. 준비만 한 결제는 보내지 않는다(R04-07). */

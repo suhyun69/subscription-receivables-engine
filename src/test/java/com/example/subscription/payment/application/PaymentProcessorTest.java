@@ -27,7 +27,6 @@ import com.example.subscription.receivables.LedgerScenario;
 import com.example.subscription.reconciliation.application.port.DifferenceCategory;
 import com.example.subscription.testing.IntegrationTest;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Import;
 
 /** 결제의 전송, 결과 확인, 재시도. */
@@ -277,7 +276,6 @@ class PaymentProcessorTest extends PaymentFixture {
         assertThat(count("receivables")).isEqualTo(1);
         assertThat(receivables.get(id).principal().amount()).isEqualTo(10_000);
         assertThat(receivables.movements(id)).hasSize(1);
-        assertThatThrownBy(() -> payments.pay(id, key(), me)).satisfies(is(ErrorCode.INVALID_STATE));
 
         // 입금으로 모두 내면 정지가 풀리고 회수를 닫는다.
         deposit(id, 10_000);
@@ -477,25 +475,6 @@ class PaymentProcessorTest extends PaymentFixture {
                 .param(receivables.get(id).subscriptionId().value()).update();
         collectOn(1);
         assertThat(attempts(id)).containsExactly(AttemptStatus.FAILED, AttemptStatus.SUCCEEDED);
-    }
-
-    @Test
-    void 고객이_직접_내면_같은_요청은_한_번만_결제하고_횟수에_든다() {
-        ReceivableId id = opened(10_000);
-        assertThatThrownBy(() -> payments.pay(id, key(), me)).satisfies(is(ErrorCode.INVALID_STATE));
-        card();
-        provider.willRespond(Behavior.DECLINE_LIMIT);
-        String request = key();
-        var first = payments.pay(id, request, me);
-        assertThat(payments.pay(id, request, me)).isEqualTo(first);
-        assertThat(first.outcome()).isEqualTo(CustomerPaymentService.Outcome.FAILED);
-        assertThat(collection(id).attemptsSent()).isEqualTo(1);
-        assertThat(collection(id).nextAttemptOn()).isEqualTo(DAY.plusDays(1));
-
-        assertThat(payments.pay(id, key(), me).outcome()).isEqualTo(CustomerPaymentService.Outcome.SUCCEEDED);
-        assertThatThrownBy(() -> payments.pay(id, key(), me)).satisfies(is(ErrorCode.INVALID_STATE));
-        assertThat(status(id)).isEqualTo(CollectionStatus.CLOSED);
-        assertThat(List.of(sent(id), provider.approvedCount())).containsExactly(2L, 1L);
     }
 
     @Test

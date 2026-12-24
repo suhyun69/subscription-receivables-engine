@@ -10,10 +10,12 @@ import com.example.subscription.common.id.CustomerId;
 import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.common.security.Actor;
 import com.example.subscription.common.security.Role;
+import com.example.subscription.common.tla.TlaAction;
 import com.example.subscription.finance.application.port.OperationCommand;
 import com.example.subscription.finance.application.port.OperationContext;
 import com.example.subscription.finance.application.port.OperationType;
 import com.example.subscription.finance.application.port.Operations;
+import com.example.subscription.payment.domain.AttemptKind;
 import com.example.subscription.payment.domain.CollectionCase;
 import com.example.subscription.payment.domain.CollectionStatus;
 import com.example.subscription.payment.domain.PaymentAttempt;
@@ -22,7 +24,10 @@ import com.example.subscription.receivables.application.port.Receivable;
 import com.example.subscription.receivables.application.port.ReceivableQueries;
 import org.springframework.stereotype.Service;
 
-/** 고객이 등록한 결제수단으로 미수를 직접 낸다. 결제사에 보내는 새 출금 요청이라 횟수에 든다(R04-02). */
+/**
+ * 고객이 등록한 결제수단으로 미수를 직접 낸다. 자동결제의 횟수와 예정일은 그대로 두므로 재시도를 모두 쓴 뒤에도 낼 수
+ * 있다(Q47). 회수의 상태는 다 냈을 때 닫는 것 말고는 바꾸지 않는다.
+ */
 @Service
 public class CustomerPaymentService {
 
@@ -38,16 +43,14 @@ public class CustomerPaymentService {
 
     private final Operations operations;
     private final PaymentStore store;
-    private final CollectionRules rules;
     private final PaymentTransactions transactions;
     private final PaymentProcessor processor;
     private final ReceivableQueries receivables;
 
-    CustomerPaymentService(Operations operations, PaymentStore store, CollectionRules rules, PaymentTransactions transactions,
-            PaymentProcessor processor, ReceivableQueries receivables) {
+    CustomerPaymentService(Operations operations, PaymentStore store, PaymentTransactions transactions, PaymentProcessor processor,
+            ReceivableQueries receivables) {
         this.operations = operations;
         this.store = store;
-        this.rules = rules;
         this.transactions = transactions;
         this.processor = processor;
         this.receivables = receivables;
@@ -69,6 +72,7 @@ public class CustomerPaymentService {
     }
 
     /** 고객이 기다리고 있으므로 준비와 전송 저장을 한 거래로 한다. 막히면 준비한 결제도 남지 않는다. */
+    @TlaAction("R04.CustomerPays")
     private AttemptId start(OperationContext context, ReceivableId id) {
         CollectionCase collection = store.collectionCase(id);
         if (store.unresolvedAttempt(id).isPresent()) {
@@ -81,20 +85,12 @@ public class CustomerPaymentService {
         if (collection.status() == CollectionStatus.STOPPED) {
             throw new BusinessException(ErrorCode.INVALID_STATE, "결제가 중단된 청구다. 담당자에게 문의해야 한다");
         }
-        if (collection.remainingAttempts() <= 0) {
-            throw new BusinessException(ErrorCode.INVALID_STATE, "결제할 수 있는 횟수를 모두 썼다. 계좌로 입금해야 한다");
-        }
         PaymentMethod method = transactions.usableMethod(collection);
-        if (collection.status() == CollectionStatus.NEEDS_METHOD || method == null) {
-            throw new BusinessException(ErrorCode.INVALID_STATE, "결제수단을 먼저 바꿔야 한다");
+        if (method == null) {
+            throw new BusinessException(ErrorCode.INVALID_STATE, "결제수단을 먼저 등록해야 한다");
         }
-        if (collection.waiting() && rules.finished(receivable)) {
-            // 충당 취소로 되살아난 미수다. 고객은 낼 수 있지만 실패해도 자동으로 다시 결제하지 않는다(Q39).
-            rules.close(context, collection);
-            collection = store.collectionCase(id);
-        }
-        PaymentAttempt attempt = transactions.create(context, receivable, method);
-        transactions.startSending(context, collection, attempt);
+        PaymentAttempt attempt = transactions.create(context, receivable, method, AttemptKind.DIRECT);
+        transactions.startSending(context, attempt);
         return attempt.id();
     }
 
