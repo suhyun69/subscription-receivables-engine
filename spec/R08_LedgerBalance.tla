@@ -13,6 +13,7 @@ CONSTANTS Part, Ops, MaxDay,
           \* "lastbalance":  과거 잔액을 마지막 기록의 변동 후 잔액으로 구한다
           \* "postoriginal": 늦게 확인된 거래를 마감된 날짜에 넣는다
           \* "beforeorigin": 충당을 채권이 생기기 전인 입금일에 넣는다
+          \* "originonly":   충당의 귀속일을 정할 때 추가 청구일은 보지 않는다
           \* "unregistered": 사라진 결제를 수납으로 등록하지 않고 대조를 끝낸다
           \* "autoresume":   복원한 뒤 자동결제가 바로 다시 돈다
 
@@ -48,12 +49,18 @@ Racy == Design \in {"lostupdate", "stalecheck"}
 Read(o) == /\ Racy /\ o \notin done /\ seen[o] = <<-1, -1>>
            /\ seen' = [seen EXCEPT ![o] = <<bal, used>>] /\ UNCHANGED <<day, closed, rows, bal, used, done>>
 \* occ는 외부에서 실제로 일어난 날이다. 마감됐으면 다음 열린 날짜에 넣는다.
-\* 충당은 입금일과 채권 발생일 중 늦은 날에 넣는다(Q50). 채권을 고치는 거래는 채권이 생긴 뒤에만 일어난다
+\* 충당은 입금일부터, 그 뒤 어느 날의 잔액도 0보다 작아지지 않는 가장 이른 날에 넣는다(Q50, Q53). 채권을 고치는 거래는 채권이 생긴 뒤에만 일어난다
+AsOf(a) == Sum({k \in Idx : rows[k].post <= a})
+AllocDay(o, from) ==
+  LET ok == {d \in from..day : \A a \in d..day : AsOf(a) + Delta[o] >= 0}
+  IN IF ok = {} THEN day ELSE CHOOSE d \in ok : \A e \in ok : d <= e
 Post(o, occ) ==
   /\ o \notin done /\ occ <= day /\ (o \in Allocs \cup {"return"} \/ occ >= OriginDay) /\ (Racy => seen[o] # <<-1, -1>>)
   /\ LET b == IF Design = "stalecheck" THEN seen[o][1] ELSE Sum(Idx)
          u == IF Design = "stalecheck" THEN seen[o][2] ELSE used
-         due == IF o \in Allocs /\ Design # "beforeorigin" THEN Max(occ, OriginDay) ELSE occ
+         due == IF o \notin Allocs \/ Design = "beforeorigin" THEN occ
+                ELSE IF Design = "originonly" THEN Max(occ, OriginDay)
+                ELSE AllocDay(o, occ)
          post == IF due > closed \/ Design = "postoriginal" THEN due ELSE closed + 1
      IN /\ b + Delta[o] >= 0 /\ u + Uses[o] <= Got
         /\ rows' = Append(rows, [type |-> o, amt |-> Delta[o], post |-> post, rec |-> day,
@@ -102,6 +109,7 @@ R08_04_ClosedPeriodFrozen ==
   [][\A a \in 1..MaxDay : a <= closed =>
        {i \in 1..Len(rows') : rows'[i].post = a} = {i \in Idx : rows[i].post = a}]_vars
 R08_05_NoAllocationBeforeOrigin == \A k \in Idx : rows[k].type \in Allocs => rows[k].post >= OriginDay
+R08_05_PastNeverBelowZero == \A a \in 1..MaxDay : AsOf(a) >= 0
 R08_05_NeverBelowZero == Sum(Idx) >= 0 /\ used <= Got
 R08_06_NoSendBeforeCheck == ~sentUnchecked
 NoDoubleCharge == pgPaid <= 1
