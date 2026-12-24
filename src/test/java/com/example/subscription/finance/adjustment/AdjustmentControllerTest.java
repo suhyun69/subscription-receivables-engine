@@ -80,6 +80,38 @@ class AdjustmentControllerTest extends AdjustmentFixture {
     }
 
     @Test
+    void 감액의_일부를_되돌리고_추가로_청구한다() throws Exception {
+        ReceivableId id = issued(10_000);
+        paid(id, 10_000, 10_000);
+        String credit = credited(id, 3_000).toString();
+        clock.moveTo(DUE.plusDays(1));
+        String reversals = "/admin/receivables/" + id + "/adjustments/" + credit + "/reversals";
+        String charges = "/admin/receivables/" + id + "/charges";
+        String body = "{\"amount\": 2000, \"reason\": \"감액 착오\"}";
+
+        String reversal = approvalId(send(reversals, OPERATOR, "k1", body).andExpect(status().isOk())
+                .andExpect(jsonPath("$.type").value("REVERSE_CREDIT")));
+        mvc.perform(get("/admin/approvals/{id}/effect", reversal).with(APPROVER)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.before.balance.amount").value(0))
+                .andExpect(jsonPath("$.after.balance.amount").value(2_000))
+                .andExpect(jsonPath("$.dueDate").value(DUE.plusDays(8).toString()));
+        decideAndRun(reversal);
+        assertAmounts(id, 9_000, 7_000, 0);
+        send(reversals, OPERATOR, "k2", body).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("BALANCE_CHANGED"));
+
+        decideAndRun(approvalId(send(charges, OPERATOR, "k3", body).andExpect(status().isOk())
+                .andExpect(jsonPath("$.type").value("ADD_CHARGE"))));
+        assertAmounts(id, 11_000, 7_000, 0);
+
+        for (String path : List.of(reversals, charges)) {
+            send(path, APPROVER, "k4", body).andExpect(status().isForbidden());
+            send(path, OPERATOR, "k4", "{\"amount\": 1}").andExpect(status().isBadRequest());
+            send(path, OPERATOR, "k4", "{\"reason\": \"사유\"}").andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
     void 청구를_취소하고_재발행하고_관계를_조회한다() throws Exception {
         ReceivableId id = issued(10_000);
         InvoiceId original = effective(id);

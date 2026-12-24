@@ -6,7 +6,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
@@ -29,7 +28,6 @@ import com.example.subscription.receivables.application.port.Movement;
 import com.example.subscription.receivables.application.port.MovementKind;
 import com.example.subscription.receivables.application.port.NewMovement;
 import com.example.subscription.testing.IntegrationTest;
-import com.example.subscription.testing.TestPostgres;
 import org.junit.jupiter.api.Test;
 
 @IntegrationTest
@@ -166,16 +164,7 @@ class InvoiceCorrectionTest extends AdjustmentFixture {
         List<Approval> approved = IntStream.range(0, 6)
                 .mapToObj(i -> approve(voidInvoice(original, replacement(8_000, true)))).toList();
 
-        var start = new CountDownLatch(1);
-        List<ApprovalStatus> results;
-        try (var pool = Executors.newFixedThreadPool(6)) {
-            var futures = approved.stream().map(approval -> CompletableFuture.supplyAsync(() -> {
-                await(start);
-                return execute(approval.id());
-            }, pool)).toList();
-            start.countDown();
-            results = futures.stream().map(CompletableFuture::join).toList();
-        }
+        List<ApprovalStatus> results = executeTogether(approved);
 
         assertThat(results).containsOnlyOnce(ApprovalStatus.EXECUTED);
         assertThat(results).filteredOn(ApprovalStatus.STALE::equals).hasSize(5);
@@ -277,33 +266,5 @@ class InvoiceCorrectionTest extends AdjustmentFixture {
 
     private long count(String table) {
         return jdbc.sql("SELECT count(*) FROM " + table).query(Long.class).single();
-    }
-
-    private static void await(CountDownLatch latch) {
-        try {
-            latch.await();
-        } catch (InterruptedException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    /** 다른 연결이 락을 기다리기 시작할 때까지 기다린다. */
-    private static void awaitBlocked() {
-        try (var owner = TestPostgres.connectAsOwner(); var statement = owner.createStatement()) {
-            for (int i = 0; i < 200; i++) {
-                try (var rows = statement.executeQuery("""
-                        SELECT count(*) FROM pg_stat_activity
-                        WHERE datname = current_database() AND wait_event_type = 'Lock'""")) {
-                    rows.next();
-                    if (rows.getInt(1) > 0) {
-                        return;
-                    }
-                }
-                Thread.sleep(25);
-            }
-        } catch (java.sql.SQLException | InterruptedException e) {
-            throw new IllegalStateException(e);
-        }
-        throw new AssertionError("다른 거래가 락을 기다리지 않는다");
     }
 }

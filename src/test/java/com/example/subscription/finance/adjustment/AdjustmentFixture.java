@@ -8,6 +8,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -54,6 +57,7 @@ import com.example.subscription.receivables.application.port.ReceivableQueries;
 import com.example.subscription.subscription.application.port.SubscriptionQueries;
 import com.example.subscription.testing.MutableClock;
 import com.example.subscription.testing.TestData;
+import com.example.subscription.testing.TestPostgres;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -152,6 +156,19 @@ abstract class AdjustmentFixture {
         return requests.credit(id, Money.won(amount), "장애 보상", key(), KIM);
     }
 
+    Approval reverseCredit(ReceivableId id, MovementId credit, long amount) {
+        return requests.reverseCredit(id, credit, Money.won(amount), "감액 착오", key(), KIM);
+    }
+
+    Approval addCharge(ReceivableId id, long amount) {
+        return requests.addCharge(id, Money.won(amount), "누락된 이용료", key(), KIM);
+    }
+
+    /** 감액하고 그 거래의 번호를 돌려준다. */
+    MovementId credited(ReceivableId id, long amount) {
+        return posted(done(credit(id, amount)), id).getLast().id();
+    }
+
     Approval writeOff(ReceivableId id, long amount) {
         return requests.writeOff(id, Money.won(amount), "회수 불가", key(), KIM);
     }
@@ -197,8 +214,22 @@ abstract class AdjustmentFixture {
         Approval executed = approvals.execute(requested.id(), key(), KIM);
         assertThat(executed.status()).isEqualTo(ApprovalStatus.EXECUTED);
         assertThat(AdjustmentEffect.Amounts.of(receivables.get(expected.receivableId()))).isEqualTo(expected.after());
+        assertThat(receivables.get(expected.receivableId()).dueDate()).isEqualTo(expected.dueDate());
         assertConsistent(expected.receivableId());
         return executed;
+    }
+
+    /** 승인된 요청들을 서로 다른 연결에서 동시에 실행한다. */
+    List<ApprovalStatus> executeTogether(List<Approval> approved) {
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(approved.size())) {
+            var futures = approved.stream().map(approval -> CompletableFuture.supplyAsync(() -> {
+                await(start);
+                return execute(approval.id());
+            }, pool)).toList();
+            start.countDown();
+            return futures.stream().map(CompletableFuture::join).toList();
+        }
     }
 
     void assertAmounts(ReceivableId id, long principal, long allocated, long writtenOff) {
@@ -244,6 +275,14 @@ abstract class AdjustmentFixture {
                 .param(executed.executedOperationId().value()).query(String.class).list();
     }
 
+    /** 이 거래가 낸 조정 이벤트의 종류와 미수잔액의 변화. */
+    String adjusted(Approval executed) {
+        return jdbc.sql("""
+                SELECT (payload ->> 'adjustment') || ':' || (payload ->> 'amountMinor') FROM outbox_events
+                WHERE operation_id = ? AND type = 'RECEIVABLE_ADJUSTED'""")
+                .param(executed.executedOperationId().value()).query(String.class).single();
+    }
+
     long unallocated(ReceiptId id) {
         return receipts.get(id).unallocated().amount();
     }
@@ -258,5 +297,33 @@ abstract class AdjustmentFixture {
 
     static Consumer<Throwable> is(ErrorCode code) {
         return e -> assertThat(e).isInstanceOfSatisfying(BusinessException.class, b -> assertThat(b.code()).isEqualTo(code));
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** 다른 연결이 락을 기다리기 시작할 때까지 기다린다. */
+    static void awaitBlocked() {
+        try (var owner = TestPostgres.connectAsOwner(); var statement = owner.createStatement()) {
+            for (int i = 0; i < 200; i++) {
+                try (var rows = statement.executeQuery("""
+                        SELECT count(*) FROM pg_stat_activity
+                        WHERE datname = current_database() AND wait_event_type = 'Lock'""")) {
+                    rows.next();
+                    if (rows.getInt(1) > 0) {
+                        return;
+                    }
+                }
+                Thread.sleep(25);
+            }
+        } catch (java.sql.SQLException | InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+        throw new AssertionError("다른 거래가 락을 기다리지 않는다");
     }
 }
