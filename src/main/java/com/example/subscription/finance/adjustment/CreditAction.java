@@ -7,9 +7,11 @@ import com.example.subscription.common.ErrorCode;
 import com.example.subscription.common.Money;
 import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.common.tla.TlaAction;
+import com.example.subscription.finance.application.ReceivableEvents.Adjustment;
+import com.example.subscription.finance.application.ReceivableEvents;
 import com.example.subscription.finance.application.port.ApprovalType;
-import com.example.subscription.finance.application.port.EventType;
 import com.example.subscription.finance.application.port.OperationContext;
+import com.example.subscription.finance.application.port.Settlement;
 import com.example.subscription.receivables.application.port.MovementKind;
 import com.example.subscription.receivables.application.port.NewMovement;
 import com.example.subscription.receivables.application.port.Receivable;
@@ -29,12 +31,15 @@ class CreditAction implements AdjustmentAction<CreditAction.Credit> {
     private final ReceivableLedger ledger;
     private final BillingCommands billing;
     private final ExcessRelease excess;
+    private final Settlement settlement;
 
-    CreditAction(ReceivableQueries receivables, ReceivableLedger ledger, BillingCommands billing, ExcessRelease excess) {
+    CreditAction(ReceivableQueries receivables, ReceivableLedger ledger, BillingCommands billing, ExcessRelease excess,
+            Settlement settlement) {
         this.receivables = receivables;
         this.ledger = ledger;
         this.billing = billing;
         this.excess = excess;
+        this.settlement = settlement;
     }
 
     @Override
@@ -78,6 +83,9 @@ class CreditAction implements AdjustmentAction<CreditAction.Credit> {
         excess.release(context, effect(proposal));
         Invoice note = billing.addCreditNote(context, before.cycleId(), proposal.amount(), context.reason());
         ledger.post(context, id, NewMovement.ofInvoice(MovementKind.CREDIT, proposal.amount(), note.id()));
-        AdjustmentEvents.publish(context, EventType.RECEIVABLE_ADJUSTED, "CREDIT", before, receivables.get(id));
+        if (before.balance().positive()) {
+            settlement.restoreIfCleared(context, before.subscriptionId());
+        }
+        ReceivableEvents.adjusted(context, Adjustment.CREDIT, before, receivables.get(id));
     }
 }

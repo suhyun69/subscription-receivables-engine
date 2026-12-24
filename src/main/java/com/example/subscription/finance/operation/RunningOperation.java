@@ -125,7 +125,7 @@ final class RunningOperation implements OperationContext {
                         json.writeValueAsString(event.payload()), id.value(), SqlTime.toSql(recordedAt))
                 .update();
         deliverTo("EXTERNAL_SYSTEM", eventId);
-        if (event.type().notifiesCustomer() && customer != null) {
+        if (event.notifyCustomer() && customer != null) {
             deliverTo("CUSTOMER_NOTIFICATION", eventId);
         }
     }

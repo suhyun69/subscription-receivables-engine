@@ -214,7 +214,8 @@ public class FakePorts {
 
         /** 회수가 끝났는지와 남은 횟수는 모른다. 중단된 채권만 빼고 날짜를 바꾼다. */
         @Override
-        public void reopen(OperationContext context, ReceivableId receivableId, LocalDate collectionDate) {
+        public void reopen(OperationContext context, ReceivableId receivableId, CustomerId customerId,
+                PolicyVersionId dunningPolicyId, LocalDate collectionDate) {
             if (!stopped.containsKey(receivableId)) {
                 dates.put(receivableId, collectionDate);
             }

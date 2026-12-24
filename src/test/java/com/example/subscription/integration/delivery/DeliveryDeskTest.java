@@ -154,7 +154,7 @@ class DeliveryDeskTest {
 
     /** 다섯 번 실패해 담당자 목록에 오른 전달. */
     private EventId dead(CustomerId owner) {
-        EventId event = results.publish(owner, EventType.RECEIPT_RECORDED, Map.of("amount", 3_000));
+        EventId event = results.publish(owner, EventType.RECEIPT_RECORDED, Map.of("amountMinor", 3_000));
         external.beforeReceive = received -> {
             throw new DeliveryFailedException("응답 없음");
         };

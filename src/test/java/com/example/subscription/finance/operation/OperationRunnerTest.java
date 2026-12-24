@@ -292,6 +292,12 @@ class OperationRunnerTest {
         void run(OperationContext context);
     }
 
+    @Test
+    void 이벤트의_금액은_정한_이름으로만_넣는다() {
+        assertThatThrownBy(() -> new DomainEvent(EventType.RECEIPT_RECORDED, UUID.randomUUID(), Map.of("amount", 1)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     private Void run(OperationCommand command, Body body) {
         return operations.execute(command, Void.class, (OperationWork<Void>) context -> {
             body.run(context);
@@ -304,7 +310,7 @@ class OperationRunnerTest {
     }
 
     private void publish(OperationContext context, EventType type) {
-        context.publish(new DomainEvent(type, UUID.randomUUID(), Map.of("amount", 1)));
+        context.publish(new DomainEvent(type, UUID.randomUUID(), Map.of("amountMinor", 1)));
     }
 
     private void lockRow(UUID id) {

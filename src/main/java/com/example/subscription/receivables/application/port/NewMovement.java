@@ -30,6 +30,16 @@ public record NewMovement(MovementKind kind, Money amount, InvoiceId invoiceId, 
         return new NewMovement(kind, amount, null, allocationId, null);
     }
 
+    /**
+     * 잘못한 감액을 되돌린다(R07-06).
+     *
+     * @param invoiceId 되돌린 만큼 다시 청구하는 추가 청구 문서
+     * @param original  되돌릴 감액 거래
+     */
+    public static NewMovement reverseCredit(Money amount, InvoiceId invoiceId, MovementId original) {
+        return new NewMovement(MovementKind.REVERSE_CREDIT, amount, invoiceId, null, original);
+    }
+
     public static NewMovement writeOff(Money amount) {
         return new NewMovement(MovementKind.WRITE_OFF, amount, null, null, null);
     }

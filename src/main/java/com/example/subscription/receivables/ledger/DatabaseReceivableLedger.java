@@ -17,6 +17,7 @@ import com.example.subscription.finance.application.port.AuditEntry;
 import com.example.subscription.finance.application.port.DomainEvent;
 import com.example.subscription.finance.application.port.EventType;
 import com.example.subscription.finance.application.port.OperationContext;
+import com.example.subscription.receivables.application.port.CollectionState;
 import com.example.subscription.receivables.application.port.Movement;
 import com.example.subscription.receivables.application.port.MovementKind;
 import com.example.subscription.receivables.application.port.NewMovement;
@@ -201,6 +202,8 @@ class DatabaseReceivableLedger implements ReceivableLedger {
             // 완납과, 취소나 상각으로 끝난 것을 받는 쪽이 구분한다.
             payload.put("closureReason", after.state().name());
         }
-        context.publish(new DomainEvent(type, after.id().value(), payload));
+        var event = new DomainEvent(type, after.id().value(), payload);
+        // 상각은 내부 처리다. 고객이 갚을 돈이 없어졌다고 오해하지 않게 안내하지 않는다(Q40).
+        context.publish(after.state() == CollectionState.CLOSED_WRITTEN_OFF ? event.withoutCustomerNotice() : event);
     }
 }

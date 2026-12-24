@@ -144,11 +144,23 @@ class SettlementService implements Settlement {
             if (amount == null && original.reverses() == null && cancelled.zero()) {
                 throw new BusinessException(ErrorCode.BALANCE_CHANGED, "이미 모두 취소한 충당이다");
             }
-            AllocationId reversal = receiptLedger.reverseAllocation(context, id, cancelled, reason);
-            receivableLedger.post(context, original.receivableId(),
-                    NewMovement.ofAllocation(MovementKind.UNALLOCATE, cancelled, reversal));
+            reverseAllocation(context, id, cancelled, reason);
             return state(receiptId);
         });
+    }
+
+    @Override
+    public AllocationId reverseAllocation(OperationContext context, AllocationId id, Money amount, String reason) {
+        AllocationId reversal = receiptLedger.reverseAllocation(context, id, amount, reason);
+        receivableLedger.post(context, receipts.allocation(id).receivableId(),
+                NewMovement.ofAllocation(MovementKind.UNALLOCATE, amount, reversal));
+        return reversal;
+    }
+
+    @Override
+    public AllocationId allocate(OperationContext context, ReceiptId receiptId, ReceivableId receivableId, Money amount,
+            String reason) {
+        return apply(context, receiptId, owned(context, receivableId), amount, reason);
     }
 
     @TlaAction({"R03.Record", "R07.Receive"})
@@ -173,22 +185,25 @@ class SettlementService implements Settlement {
         return recorded;
     }
 
-    private void apply(OperationContext context, ReceiptId id, Receivable receivable, Money amount, String reason) {
+    private AllocationId apply(OperationContext context, ReceiptId id, Receivable receivable, Money amount, String reason) {
         AllocationId allocation = receiptLedger.allocate(context, id, receivable.id(), amount, reason);
         receivableLedger.post(context, receivable.id(), NewMovement.ofAllocation(MovementKind.ALLOCATE, amount, allocation));
-        context.beforeSave(new ArrearsCheck(receivable.subscriptionId()),
-                () -> restoreIfCleared(context, receivable.subscriptionId()));
+        restoreIfCleared(context, receivable.subscriptionId());
+        return allocation;
     }
 
     /** 거래마다 구독 하나에 한 번만 확인한다. */
     private record ArrearsCheck(SubscriptionId id) {
     }
 
-    /** 미수를 모두 냈으면 미납으로 정지된 구독을 푼다(Q07). 한 거래의 중간 잔액으로는 판단하지 않는다. */
-    private void restoreIfCleared(OperationContext context, SubscriptionId id) {
-        if (receivables.outstandingTotal(id).zero()) {
-            subscriptions.restoreAfterArrears(context, id);
-        }
+    /** 한 거래의 중간 잔액으로는 판단하지 않는다. */
+    @Override
+    public void restoreIfCleared(OperationContext context, SubscriptionId id) {
+        context.beforeSave(new ArrearsCheck(id), () -> {
+            if (receivables.outstandingTotal(id).zero()) {
+                subscriptions.restoreAfterArrears(context, id);
+            }
+        });
     }
 
     /** 잠근 고객의 채권만 돌려준다. */

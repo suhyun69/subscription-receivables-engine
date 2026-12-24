@@ -6,8 +6,9 @@ import com.example.subscription.common.Money;
 import com.example.subscription.common.id.MovementId;
 import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.common.tla.TlaAction;
+import com.example.subscription.finance.application.ReceivableEvents.Adjustment;
+import com.example.subscription.finance.application.ReceivableEvents;
 import com.example.subscription.finance.application.port.ApprovalType;
-import com.example.subscription.finance.application.port.EventType;
 import com.example.subscription.finance.application.port.OperationContext;
 import com.example.subscription.receivables.application.port.MovementKind;
 import com.example.subscription.receivables.application.port.NewMovement;
@@ -82,7 +83,7 @@ class ReverseWriteOffAction implements AdjustmentAction<ReverseWriteOffAction.Wr
         ReceivableId id = proposal.receivableId();
         Receivable before = receivables.get(id);
         ledger.post(context, id, NewMovement.reverseWriteOff(proposal.amount(), proposal.writeOff()));
-        AdjustmentEvents.publish(context, EventType.RECEIVABLE_ADJUSTED, "REVERSE_WRITE_OFF", before, receivables.get(id));
+        ReceivableEvents.adjusted(context, Adjustment.REVERSE_WRITE_OFF, before, receivables.get(id));
     }
 
     private Money left(WriteOffReversal proposal) {

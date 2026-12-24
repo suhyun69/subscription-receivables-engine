@@ -2,8 +2,8 @@ package com.example.subscription.finance.issuance;
 
 import java.time.LocalDate;
 
-import com.example.subscription.billing.application.port.BillingCommands;
 import com.example.subscription.billing.application.port.BillingCommands.PlanChangeKind;
+import com.example.subscription.billing.application.port.BillingCommands;
 import com.example.subscription.billing.application.port.BillingCycle;
 import com.example.subscription.billing.application.port.BillingQueries;
 import com.example.subscription.billing.application.port.CycleCalculator;
@@ -23,7 +23,8 @@ import com.example.subscription.common.id.SubscriptionId;
 import com.example.subscription.common.security.Actor;
 import com.example.subscription.common.security.Role;
 import com.example.subscription.common.tla.TlaAction;
-import com.example.subscription.finance.application.port.EventType;
+import com.example.subscription.finance.application.ReceivableEvents.Adjustment;
+import com.example.subscription.finance.application.ReceivableEvents;
 import com.example.subscription.finance.application.port.OperationCommand;
 import com.example.subscription.finance.application.port.OperationContext;
 import com.example.subscription.finance.application.port.OperationType;
@@ -34,8 +35,8 @@ import com.example.subscription.receivables.application.port.NewMovement;
 import com.example.subscription.receivables.application.port.Receivable;
 import com.example.subscription.receivables.application.port.ReceivableLedger;
 import com.example.subscription.receivables.application.port.ReceivableQueries;
-import com.example.subscription.subscription.application.port.SubscriptionCommands;
 import com.example.subscription.subscription.application.port.SubscriptionCommands.AppliedUpgrade;
+import com.example.subscription.subscription.application.port.SubscriptionCommands;
 import com.example.subscription.subscription.application.port.SubscriptionQueries;
 import com.example.subscription.subscription.application.port.SubscriptionTerm;
 import org.springframework.stereotype.Service;
@@ -109,6 +110,7 @@ public class ImmediateUpgrade {
         });
     }
 
+    @TlaAction("R04.AddCharge")
     private UpgradeCharge charge(OperationContext context, BillingCycle cycle, AppliedUpgrade applied) {
         PricedCharge difference = difference(cycle, applied);
         Receivable before = receivables.findByCycle(cycle.id()).orElseThrow(() ->
@@ -122,15 +124,9 @@ public class ImmediateUpgrade {
 
         Invoice invoice = billingCommands.addDebitNote(context, cycle.id(), dueDate, difference.lines(), context.reason());
         billingCommands.recordPlanChange(context, applied.changeId(), PlanChangeKind.ADD_CHARGE, difference.total(), invoice.id());
-        boolean neverCharged = receivables.movements(before.id()).isEmpty();
         ledger.post(context, before.id(), NewMovement.ofInvoice(MovementKind.ADD_CHARGE, difference.total(), invoice.id()));
-        if (neverCharged) {
-            // 0원으로 확정한 회차라 회수 일정이 없다.
-            schedule.open(context, before.id(), before.customerId(), applied.current().dunningPolicyId(), context.today());
-        } else {
-            schedule.reopen(context, before.id(), context.today());
-        }
-        context.publish(ReceivableEvents.of(EventType.RECEIVABLE_ADJUSTED, receivables.get(before.id()), difference.total(), invoice.id()));
+        schedule.reopen(context, before.id(), before.customerId(), applied.current().dunningPolicyId(), context.today());
+        ReceivableEvents.adjusted(context, Adjustment.ADD_CHARGE, before, receivables.get(before.id()));
         return new UpgradeCharge(applied.changeId(), cycle.id(), invoice.id(), before.id(), difference.total(), dueDate);
     }
 

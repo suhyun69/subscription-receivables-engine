@@ -68,7 +68,7 @@ class ReceiptLedgerService implements ReceiptLedger {
         receipts.appendMovement(context, created, created.gross(), MovementKind.RECEIVE, MovementSource.NONE);
         context.audit(new AuditEntry("RECEIPT_RECORDED", "Receipt", id.value(), null, State.of(created), context.occurredOn()));
         context.publish(new DomainEvent(EventType.RECEIPT_RECORDED, id.value(), Map.of(
-                "amount", created.gross().amount(), "method", created.method().name(),
+                "amountMinor", created.gross().amount(), "currency", "KRW", "method", created.method().name(),
                 "customerIdentified", created.customerId() != null)));
         return new Recorded(id, true);
     }
@@ -125,7 +125,7 @@ class ReceiptLedgerService implements ReceiptLedger {
         context.audit(new AuditEntry(applied ? "ALLOCATION_APPLIED" : "ALLOCATION_REVERSED", "Allocation", id.value(), null,
                 saved, context.postingDate()));
         var payload = new HashMap<String, Object>(Map.of("receiptId", before.id().toString(),
-                "receivableId", receivableId.toString(), "amount", amount.amount()));
+                "receivableId", receivableId.toString(), "amountMinor", amount.amount(), "currency", "KRW"));
         if (!applied) {
             payload.put("reverses", reverses.toString());
         }
@@ -186,7 +186,7 @@ class ReceiptLedgerService implements ReceiptLedger {
         receipts.saveBalance(context, before, after, MovementKind.RETURN, new MovementSource(null, returnId, confirmed.refundId()));
         audit(context, "RECEIPT_RETURNED", before, after);
         context.publish(new DomainEvent(EventType.RECEIPT_RETURNED, id.value(),
-                Map.of("amount", amount.amount(), "kind", confirmed.kind().name())));
+                Map.of("amountMinor", amount.amount(), "currency", "KRW", "kind", confirmed.kind().name())));
         return true;
     }
 

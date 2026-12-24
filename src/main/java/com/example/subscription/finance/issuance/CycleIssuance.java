@@ -27,7 +27,7 @@ import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.common.id.SubscriptionId;
 import com.example.subscription.common.security.Actor;
 import com.example.subscription.common.tla.TlaAction;
-import com.example.subscription.finance.application.port.EventType;
+import com.example.subscription.finance.application.ReceivableEvents;
 import com.example.subscription.finance.application.port.OperationCommand;
 import com.example.subscription.finance.application.port.OperationContext;
 import com.example.subscription.finance.application.port.OperationType;
@@ -196,7 +196,7 @@ public class CycleIssuance {
             schedule.open(context, receivable, subscription.customerId(), term.dunningPolicyId(),
                     billing.cycle(cycle.id()).plan().collectionDate());
         }
-        context.publish(ReceivableEvents.of(EventType.RECEIVABLE_OPENED, receivables.get(receivable), charge.total(), invoice.id()));
+        ReceivableEvents.opened(context, receivables.get(receivable), charge.total(), invoice.id());
         subscriptionCommands.advanceCycle(context, id, plan.cycleNumber(), plan.period().end());
         return new IssuedCycle(cycle.id(), invoice.id(), receivable, charge.total());
     }

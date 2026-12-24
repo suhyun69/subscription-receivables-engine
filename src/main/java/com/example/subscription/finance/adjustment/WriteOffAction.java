@@ -5,8 +5,9 @@ import com.example.subscription.common.ErrorCode;
 import com.example.subscription.common.Money;
 import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.common.tla.TlaAction;
+import com.example.subscription.finance.application.ReceivableEvents.Adjustment;
+import com.example.subscription.finance.application.ReceivableEvents;
 import com.example.subscription.finance.application.port.ApprovalType;
-import com.example.subscription.finance.application.port.EventType;
 import com.example.subscription.finance.application.port.OperationContext;
 import com.example.subscription.payment.application.port.CollectionSchedule;
 import com.example.subscription.receivables.application.port.NewMovement;
@@ -15,7 +16,7 @@ import com.example.subscription.receivables.application.port.ReceivableLedger;
 import com.example.subscription.receivables.application.port.ReceivableQueries;
 import org.springframework.stereotype.Component;
 
-/** 상각. 일부만 상각해도 그 채권의 자동 회수를 중단한다(Q23, R04-07). */
+/** 상각. 일부만 상각해도 그 채권의 자동 회수를 중단한다(Q23, R04-07). 미납 정지는 풀지 않는다(Q38). */
 @Component
 class WriteOffAction implements AdjustmentAction<WriteOffAction.WriteOff> {
 
@@ -72,6 +73,6 @@ class WriteOffAction implements AdjustmentAction<WriteOffAction.WriteOff> {
         Receivable before = receivables.get(id);
         ledger.post(context, id, NewMovement.writeOff(proposal.amount()));
         collection.stop(context, id, context.reason());
-        AdjustmentEvents.publish(context, EventType.RECEIVABLE_WRITTEN_OFF, "WRITE_OFF", before, receivables.get(id));
+        ReceivableEvents.adjusted(context, Adjustment.WRITE_OFF, before, receivables.get(id));
     }
 }

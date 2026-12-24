@@ -43,6 +43,7 @@ import com.example.subscription.finance.application.port.OperationCommand;
 import com.example.subscription.finance.application.port.OperationContext;
 import com.example.subscription.finance.application.port.OperationType;
 import com.example.subscription.finance.application.port.Operations;
+import com.example.subscription.finance.application.port.Settlement;
 import com.example.subscription.payment.application.port.CollectionSchedule;
 import com.example.subscription.receivables.application.port.Movement;
 import com.example.subscription.receivables.application.port.MovementKind;
@@ -89,6 +90,8 @@ abstract class AdjustmentFixture {
     ReceiptLedger receiptLedger;
     @Autowired
     ReceiptQueries receipts;
+    @Autowired
+    Settlement settlement;
     @MockitoSpyBean
     CollectionSchedule collection;
     @Autowired

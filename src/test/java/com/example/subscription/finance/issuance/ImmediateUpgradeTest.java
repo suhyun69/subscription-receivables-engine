@@ -126,7 +126,7 @@ class ImmediateUpgradeTest extends IssuanceTestSupport {
     }
 
     @Test
-    void 금액이_0원인_회차에_올리면_회수_일정을_새로_열고_그_뒤로는_다시_예약한다() {
+    void 금액이_0원인_회차에_올리면_회수_일정이_없어도_추가_청구일에_자동결제를_예약한다() {
         SubscriptionId id = start(customer, data.policy("DISCOUNT", "{\"percent\": 0, \"fixedAmount\": {\"amount\": 10000}, \"cycles\": null}"));
         issuance.issueDue();
         clock.moveTo(LATE);
@@ -137,7 +137,7 @@ class ImmediateUpgradeTest extends IssuanceTestSupport {
         assertThat(events("RECEIVABLE_REOPENED")).isZero();
         tick();
         upgrade(id, data.planVersion(Money.won(15_000)));
-        assertThat(schedule.calls()).containsExactly(new Call("open", first.receivableId(), LATE),
+        assertThat(schedule.calls()).containsExactly(new Call("reopen", first.receivableId(), LATE),
                 new Call("reopen", first.receivableId(), LATE));
     }
 

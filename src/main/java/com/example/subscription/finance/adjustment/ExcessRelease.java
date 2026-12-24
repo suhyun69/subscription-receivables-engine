@@ -4,15 +4,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 import com.example.subscription.collections.application.port.Allocation;
-import com.example.subscription.collections.application.port.ReceiptLedger;
 import com.example.subscription.collections.application.port.ReceiptQueries;
 import com.example.subscription.common.Money;
-import com.example.subscription.common.id.AllocationId;
 import com.example.subscription.common.id.MovementId;
 import com.example.subscription.common.id.ReceiptId;
 import com.example.subscription.common.id.ReceivableId;
 import com.example.subscription.common.tla.TlaVariable;
 import com.example.subscription.finance.application.port.OperationContext;
+import com.example.subscription.finance.application.port.Settlement;
 import com.example.subscription.receivables.application.port.Movement;
 import com.example.subscription.receivables.application.port.MovementKind;
 import com.example.subscription.receivables.application.port.NewMovement;
@@ -27,13 +26,13 @@ class ExcessRelease {
     private final ReceivableQueries receivables;
     private final ReceivableLedger ledger;
     private final ReceiptQueries receipts;
-    private final ReceiptLedger receiptLedger;
+    private final Settlement settlement;
 
-    ExcessRelease(ReceivableQueries receivables, ReceivableLedger ledger, ReceiptQueries receipts, ReceiptLedger receiptLedger) {
+    ExcessRelease(ReceivableQueries receivables, ReceivableLedger ledger, ReceiptQueries receipts, Settlement settlement) {
         this.receivables = receivables;
         this.ledger = ledger;
         this.receipts = receipts;
-        this.receiptLedger = receiptLedger;
+        this.settlement = settlement;
     }
 
     /** @param remaining 되돌리고 남은 금액. 0보다 크다 */
@@ -76,8 +75,7 @@ class ExcessRelease {
         for (Allocation allocation : receipts.effectiveAllocationsOf(id)) {
             Money amount = left.min(allocation.effective());
             if (amount.positive()) {
-                AllocationId reversal = receiptLedger.reverseAllocation(context, allocation.id(), amount, context.reason());
-                ledger.post(context, id, NewMovement.ofAllocation(MovementKind.UNALLOCATE, amount, reversal));
+                settlement.reverseAllocation(context, allocation.id(), amount, context.reason());
                 released.add(new Released(allocation.receiptId(), amount));
                 left = left.minus(amount);
             }
@@ -92,8 +90,7 @@ class ExcessRelease {
         for (Released money : released.reversed()) {
             Money amount = left.min(money.amount());
             if (amount.positive()) {
-                AllocationId allocation = receiptLedger.allocate(context, money.receiptId(), id, amount, context.reason());
-                ledger.post(context, id, NewMovement.ofAllocation(MovementKind.ALLOCATE, amount, allocation));
+                settlement.allocate(context, money.receiptId(), id, amount, context.reason());
                 left = left.minus(amount);
             }
         }

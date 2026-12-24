@@ -56,7 +56,7 @@ class CustomerNotificationTest {
     @Test
     void R06_06_보낸_안내마다_내용과_시점이_남는다() {
         EventId event = results.publish(customer, EventType.INVOICE_ISSUED,
-                Map.of("documentNo", "INV-1", "kind", "ORIGINAL", "amount", 10_000));
+                Map.of("documentNo", "INV-1", "kind", "ORIGINAL", "amountMinor", 10_000));
         clock.advance(Duration.ofMinutes(3));
         dispatcher.notifyCustomers();
 
@@ -68,7 +68,7 @@ class CustomerNotificationTest {
 
     @Test
     void R06_06_보내지_못한_안내는_보낸_것으로_남지_않는다() {
-        results.publish(customer, EventType.PAYMENT_FAILED, Map.of("amount", 10_000));
+        results.publish(customer, EventType.PAYMENT_FAILED, Map.of("amountMinor", 10_000));
         sender.beforeSend = () -> {
             throw new DeliveryFailedException("발송 거부");
         };
@@ -78,7 +78,7 @@ class CustomerNotificationTest {
 
     @Test
     void R06_06_보낸_직후_죽어도_다시_보낸_뒤_한_번_기록된다() {
-        EventId event = results.publish(customer, EventType.PAYMENT_FAILED, Map.of("amount", 10_000));
+        EventId event = results.publish(customer, EventType.PAYMENT_FAILED, Map.of("amountMinor", 10_000));
         sender.afterSend = () -> {
             throw new ProcessDied();
         };
@@ -95,7 +95,7 @@ class CustomerNotificationTest {
     /** 먼저 보낸 프로세스가 응답을 기다리는 동안 임대가 끝나 다른 프로세스도 보냈다. */
     @Test
     void R06_06_두_프로세스가_모두_보냈으면_기록은_하나다() {
-        results.publish(customer, EventType.PAYMENT_SUCCEEDED, Map.of("amount", 10_000));
+        results.publish(customer, EventType.PAYMENT_SUCCEEDED, Map.of("amountMinor", 10_000));
         Instant start = time.now();
         sender.afterSend = () -> {
             sender.afterSend = () -> {
@@ -112,14 +112,14 @@ class CustomerNotificationTest {
     void 고객에게_알리는_모든_결과에_안내_문구가_있다() {
         List<EventType> notified = Arrays.stream(EventType.values()).filter(EventType::notifiesCustomer).toList();
         notified.forEach(type -> results.publish(customer, type, Map.of()));
-        results.publish(customer, EventType.RECEIPT_RECORDED, Map.of("amount", 1_000));
+        results.publish(customer, EventType.RECEIPT_RECORDED, Map.of("amountMinor", 1_000));
         dispatcher.notifyCustomers();
         assertThat(sender.sent).hasSize(notified.size()).allSatisfy(notice -> assertThat(notice.content()).isNotBlank());
     }
 
     @Test
     void 결제_실패_안내에는_납부하거나_결제수단을_바꾸는_방법이_있다() {
-        assertThat(content(EventType.PAYMENT_FAILED, Map.of("amount", 10_000)))
+        assertThat(content(EventType.PAYMENT_FAILED, Map.of("amountMinor", 10_000)))
                 .isEqualTo("결제가 승인되지 않았습니다. 결제 요청 금액: 10,000원. 결제수단을 변경하거나 직접 납부해 주세요.");
     }
 
@@ -132,7 +132,7 @@ class CustomerNotificationTest {
 
     @Test
     void 고객은_본인이_받은_안내만_본다() throws Exception {
-        results.publish(customer, EventType.INVOICE_ISSUED, Map.of("amount", 10_000));
+        results.publish(customer, EventType.INVOICE_ISSUED, Map.of("amountMinor", 10_000));
         dispatcher.notifyCustomers();
         String path = "/customers/{id}/notifications";
         mvc.perform(get(path, customer).with(jwt().jwt(token -> token.subject("me").claim("roles", List.of("CUSTOMER"))

@@ -90,7 +90,7 @@ class WriteOffTest extends AdjustmentFixture {
         assertThat(receivables.movements(id)).extracting(Movement::kind).containsExactly(MovementKind.ORIGIN,
                 MovementKind.WRITE_OFF, MovementKind.REVERSE_WRITE_OFF, MovementKind.ALLOCATE);
         // 상각한 채권의 자동 회수는 다시 시작하지 않는다.
-        verify(collection, never()).reopen(any(), any(), any());
+        verify(collection, never()).reopen(any(), any(), any(), any(), any());
     }
 
     /** 명세의 overreverse: 이미 되돌린 금액을 빼지 않고 다시 되돌린다. */

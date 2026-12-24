@@ -9,45 +9,47 @@ CONSTANTS MaxDay, DueDay, MaxRetry, MaxCrashes,
           \* "failisoverdue":  결제에 실패하면 연체로 본다
           \* "cancelwaives":   해지하면 남은 채권을 없앤다
           \* "checkatprepare": 결제를 준비할 때만 잔액을 보고 보낼 때 다시 보지 않는다
+          \* "resetoncharge":  추가 청구나 재발행으로 회수를 다시 시작하면 횟수를 0으로 되돌린다
 
 VARIABLES day, owed, paid, sub, stopped, used, cards,
           st, pg, notice, mem, crashes,
+          charges,    \* 확정한 뒤 추가 청구나 재발행이 있었는가
           badSend     \* 기록용: 보내는 순간 받을 돈이 없었거나 회수가 중단돼 있었다
-vars == <<day, owed, paid, sub, stopped, used, cards, st, pg, notice, mem, crashes, badSend>>
+vars == <<day, owed, paid, sub, stopped, used, cards, st, pg, notice, mem, crashes, badSend, charges>>
 
 Ids == 1..(MaxRetry + 2)     \* 한도보다 하나 많게 두어 한도를 넘을 수 있게 한다
 Bal == owed - paid
 Sent(i) == st[i] \in {"sent", "unknown", "ok", "fail"}
 
 TypeOK ==
-  /\ day \in 0..MaxDay /\ owed \in 0..2 /\ paid \in 0..2 /\ used \in 0..(MaxRetry + 2)
+  /\ day \in 0..MaxDay /\ owed \in 0..3 /\ paid \in 0..3 /\ charges \in 0..1 /\ used \in 0..(MaxRetry + 2)
   /\ sub \in {"active", "suspended", "cancelled"}
   /\ pg \in [Ids -> {"none", "charged", "declined"}]
 
 Init ==
   /\ day = 0 /\ owed = 2 /\ paid = 0 /\ sub = "active" /\ stopped = FALSE /\ used = 0 /\ cards = 0
   /\ st = [i \in Ids |-> "none"] /\ pg = [i \in Ids |-> "none"]
-  /\ notice = {} /\ mem = {} /\ crashes = 0 /\ badSend = FALSE
+  /\ notice = {} /\ mem = {} /\ crashes = 0 /\ badSend = FALSE /\ charges = 0
 
 Tick == day < MaxDay /\ day' = day + 1
-  /\ UNCHANGED <<owed, paid, sub, stopped, used, cards, st, pg, notice, mem, crashes, badSend>>
+  /\ UNCHANGED <<owed, paid, sub, stopped, used, cards, st, pg, notice, mem, crashes, badSend, charges>>
 
 Prepare(i) ==
   /\ st[i] = "none" /\ \A j \in Ids : j < i => st[j] \in {"ok", "fail", "dropped"}
   /\ Bal > 0 /\ ~stopped /\ used <= MaxRetry
   /\ st' = [st EXCEPT ![i] = "prepared"]
-  /\ UNCHANGED <<day, owed, paid, sub, stopped, used, cards, pg, notice, mem, crashes, badSend>>
+  /\ UNCHANGED <<day, owed, paid, sub, stopped, used, cards, pg, notice, mem, crashes, badSend, charges>>
 Dispatch(i) ==
   /\ st[i] = "prepared"
   /\ IF (Bal > 0 /\ ~stopped) \/ Design = "checkatprepare"
      THEN /\ st' = [st EXCEPT ![i] = "sent"] /\ used' = used + 1
           /\ badSend' = (badSend \/ Bal = 0 \/ stopped)
-     ELSE st' = [st EXCEPT ![i] = "dropped"] /\ UNCHANGED <<used, badSend>>
-  /\ UNCHANGED <<day, owed, paid, sub, stopped, cards, pg, notice, mem, crashes>>
+     ELSE st' = [st EXCEPT ![i] = "dropped"] /\ UNCHANGED <<used, badSend, charges>>
+  /\ UNCHANGED <<day, owed, paid, sub, stopped, cards, pg, notice, mem, crashes, charges>>
 PgProcess(i) ==
   /\ Sent(i) /\ pg[i] = "none"
   /\ \E r \in {"charged", "declined"} : pg' = [pg EXCEPT ![i] = r]
-  /\ UNCHANGED <<day, owed, paid, sub, stopped, used, cards, st, notice, mem, crashes, badSend>>
+  /\ UNCHANGED <<day, owed, paid, sub, stopped, used, cards, st, notice, mem, crashes, badSend, charges>>
 
 \* 안전한 설계는 실패와 안내 요청을 한 트랜잭션으로 저장한다
 Fail(i) ==
@@ -58,35 +60,41 @@ Timeout(i) ==
   /\ st[i] = "sent"
   /\ IF Design = "timeoutasfail" THEN Fail(i)
      ELSE st' = [st EXCEPT ![i] = "unknown"] /\ UNCHANGED <<notice, mem>>
-  /\ UNCHANGED <<day, owed, paid, sub, stopped, used, cards, pg, crashes, badSend>>
+  /\ UNCHANGED <<day, owed, paid, sub, stopped, used, cards, pg, crashes, badSend, charges>>
 Learn(i) ==
   /\ st[i] \in {"sent", "unknown"} /\ pg[i] # "none"
   /\ IF pg[i] = "charged"
      THEN st' = [st EXCEPT ![i] = "ok"] /\ paid' = owed /\ UNCHANGED <<notice, mem>>
      ELSE Fail(i) /\ UNCHANGED paid
-  /\ UNCHANGED <<day, owed, sub, stopped, used, cards, pg, crashes, badSend>>
+  /\ UNCHANGED <<day, owed, sub, stopped, used, cards, pg, crashes, badSend, charges>>
 NotifyFromMemory(i) ==
   /\ i \in mem /\ mem' = mem \ {i} /\ notice' = notice \cup {i}
-  /\ UNCHANGED <<day, owed, paid, sub, stopped, used, cards, st, pg, crashes, badSend>>
+  /\ UNCHANGED <<day, owed, paid, sub, stopped, used, cards, st, pg, crashes, badSend, charges>>
 Crash ==
   /\ crashes < MaxCrashes /\ crashes' = crashes + 1 /\ mem' = {}
-  /\ UNCHANGED <<day, owed, paid, sub, stopped, used, cards, st, pg, notice, badSend>>
+  /\ UNCHANGED <<day, owed, paid, sub, stopped, used, cards, st, pg, notice, badSend, charges>>
 
 Deposit == Bal > 0 /\ paid' = owed
-  /\ UNCHANGED <<day, owed, sub, stopped, used, cards, st, pg, notice, mem, crashes, badSend>>
+  /\ UNCHANGED <<day, owed, sub, stopped, used, cards, st, pg, notice, mem, crashes, badSend, charges>>
+\* 추가 청구나 재발행으로 받을 돈이 늘어난다. 회수가 끝났으면 다시 시작하되 횟수는 이어서 세고,
+\* 중단된 회수는 다시 시작하지 않는다(Q34, Q37)
+AddCharge ==
+  /\ charges = 0 /\ charges' = 1 /\ owed' = owed + 1
+  /\ used' = IF Design = "resetoncharge" THEN 0 ELSE used
+  /\ UNCHANGED <<day, paid, sub, stopped, cards, st, pg, notice, mem, crashes, badSend>>
 StopCollection == ~stopped /\ stopped' = TRUE
-  /\ UNCHANGED <<day, owed, paid, sub, used, cards, st, pg, notice, mem, crashes, badSend>>
+  /\ UNCHANGED <<day, owed, paid, sub, used, cards, st, pg, notice, mem, crashes, badSend, charges>>
 ChangeCard ==
   /\ cards = 0 /\ cards' = 1 /\ used' = IF Design = "resetoncard" THEN 0 ELSE used
-  /\ UNCHANGED <<day, owed, paid, sub, stopped, st, pg, notice, mem, crashes, badSend>>
+  /\ UNCHANGED <<day, owed, paid, sub, stopped, st, pg, notice, mem, crashes, badSend, charges>>
 ChangeSub(to) ==
   /\ sub # "cancelled" /\ to # sub
   /\ to = "suspended" => used > MaxRetry /\ Bal > 0
   /\ to = "active" => Bal = 0
   /\ sub' = to /\ owed' = IF Design = "cancelwaives" /\ to = "cancelled" THEN paid ELSE owed
-  /\ UNCHANGED <<day, paid, stopped, used, cards, st, pg, notice, mem, crashes, badSend>>
+  /\ UNCHANGED <<day, paid, stopped, used, cards, st, pg, notice, mem, crashes, badSend, charges>>
 
-Next == \/ Tick \/ Crash \/ Deposit \/ StopCollection \/ ChangeCard
+Next == \/ Tick \/ Crash \/ Deposit \/ StopCollection \/ ChangeCard \/ AddCharge
         \/ \E to \in {"active", "suspended", "cancelled"} : ChangeSub(to)
         \/ \E i \in Ids : \/ Prepare(i) \/ Dispatch(i) \/ PgProcess(i) \/ Timeout(i)
                           \/ Learn(i) \/ NotifyFromMemory(i)
@@ -107,4 +115,6 @@ R04_07_NoSendWhenNothingToCollect == ~badSend
 
 \* 도달 확인: 결제를 준비한 뒤 완납돼 보내지 않은 시도가 있다
 NeverDropped == ~(Bal = 0 /\ \E i \in Ids : st[i] = "dropped")
+\* 도달 확인: 결제로 완납된 뒤 추가 청구가 생겨 다시 결제한다
+NeverCollectedAgain == ~(charges = 1 /\ Bal = 0 /\ \E i, j \in Ids : i < j /\ st[i] = "ok" /\ st[j] = "ok")
 =============================================================================

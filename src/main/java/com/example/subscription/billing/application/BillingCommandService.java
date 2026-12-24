@@ -242,7 +242,7 @@ class BillingCommandService implements BillingCommands {
         context.audit(new AuditEntry(invoice.kind() + "_ISSUED", "Invoice", invoice.id().value(), null, invoice, issuedOn));
         context.publish(new DomainEvent(eventType(invoice.kind()), invoice.id().value(), Map.of(
                 "cycleId", invoice.cycleId().value(), "rootId", invoice.rootId().value(), "documentNo", documentNo,
-                "kind", invoice.kind(), "amount", invoice.amount().amount(), "issuedOn", issuedOn)));
+                "kind", invoice.kind(), "amountMinor", invoice.amount().amount(), "currency", "KRW", "issuedOn", issuedOn)));
         return invoice;
     }
 

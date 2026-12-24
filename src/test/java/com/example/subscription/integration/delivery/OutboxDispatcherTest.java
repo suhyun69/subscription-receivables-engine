@@ -81,7 +81,7 @@ class OutboxDispatcherTest {
         OutboxEvent first = external.received.getFirst();
         assertThat(first.type()).isEqualTo(EventType.RECEIPT_RECORDED);
         assertThat(first.customerId()).isEqualTo(customer);
-        assertThat(first.payload().get("amount").longValue()).isEqualTo(3_000);
+        assertThat(first.payload().get("amountMinor").longValue()).isEqualTo(3_000);
         assertThat(external.received).extracting(OutboxEvent::position).isSorted();
         assertThat(delivery(events.getFirst()).status()).isEqualTo(DeliveryStatus.ACKED);
         assertThat(delivery(events.getFirst()).finishedAt()).isEqualTo(time.now());
@@ -97,7 +97,7 @@ class OutboxDispatcherTest {
     void R06_04_저장되지_않은_결과는_전달하지_않는다() {
         assertThatThrownBy(() -> results.run(customer, context -> {
             context.publish(new DomainEvent(
-                    EventType.RECEIPT_RECORDED, UUID.randomUUID(), Map.of("amount", 3_000)));
+                    EventType.RECEIPT_RECORDED, UUID.randomUUID(), Map.of("amountMinor", 3_000)));
             CompletableFuture.runAsync(dispatcher::sendToExternalSystem).orTimeout(10, TimeUnit.SECONDS).join();
             assertThat(external.received).isEmpty();
             throw new IllegalStateException("저장 실패");
@@ -190,7 +190,7 @@ class OutboxDispatcherTest {
 
     @Test
     void 한_건이_실패해도_다른_건과_다른_대상은_전달한다() {
-        EventId bad = results.publish(customer, EventType.PAYMENT_SUCCEEDED, Map.of("amount", 1_000));
+        EventId bad = results.publish(customer, EventType.PAYMENT_SUCCEEDED, Map.of("amountMinor", 1_000));
         EventId good = receiptRecorded();
         external.beforeReceive = event -> {
             if (event.eventId().equals(bad)) {
@@ -335,7 +335,7 @@ class OutboxDispatcherTest {
     }
 
     private EventId receiptRecorded() {
-        return results.publish(customer, EventType.RECEIPT_RECORDED, Map.of("amount", 3_000));
+        return results.publish(customer, EventType.RECEIPT_RECORDED, Map.of("amountMinor", 3_000));
     }
 
     private Delivery delivery(EventId event) {

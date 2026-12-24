@@ -33,7 +33,9 @@ class RecordedSchedule implements CollectionSchedule, Resettable {
     }
 
     @Override
-    public void reopen(OperationContext context, ReceivableId receivableId, LocalDate collectionDate) {
+    public void reopen(OperationContext context, ReceivableId receivableId, CustomerId customerId,
+            PolicyVersionId dunningPolicyId, LocalDate collectionDate) {
+        context.requireCustomer(customerId);
         calls.add(new Call("reopen", receivableId, collectionDate));
     }
 

@@ -42,9 +42,8 @@ class NoticeTemplate {
         return number.isEmpty() ? "" : " 문서 번호: " + number + ".";
     }
 
-    /** 이벤트마다 {@code amount}와 {@code amountMinor}를 섞어 쓴다. */
     private static String amount(String label, JsonNode payload) {
-        return won(label, payload.has("amountMinor") ? payload.get("amountMinor") : payload.path("amount"));
+        return won(label, payload.path("amountMinor"));
     }
 
     private static String balance(JsonNode payload) {

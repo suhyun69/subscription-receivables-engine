@@ -6,7 +6,7 @@ import com.example.subscription.collections.application.port.Receipt;
 import com.example.subscription.receivables.application.port.Receivable;
 import com.example.subscription.subscription.application.port.Subscription;
 
-/** 외부로 전달하는 업무 결과(TD-15). {@code notifiesCustomer}면 고객 안내도 함께 요청한다. */
+/** 외부로 전달하는 업무 결과(TD-15). {@code notifiesCustomer}면 고객 안내도 함께 요청한다. 금액 이름은 {@link DomainEvent}를 따른다. */
 public enum EventType {
 
     SUBSCRIPTION_CHANGED("Subscription", false),
