@@ -1,0 +1,17 @@
+# 로컬 개발용 DB. 스키마 소유자(Flyway)와 애플리케이션 계정을 나눈다.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: receivables
+      POSTGRES_USER: receivables_owner
+      POSTGRES_PASSWORD: local-owner
+    ports:
+      - "127.0.0.1:55432:5432"
+    configs:
+      - source: app-role
+        target: /docker-entrypoint-initdb.d/01-app-role.sql
+configs:
+  app-role:
+    content: |
+      CREATE ROLE receivables_app LOGIN PASSWORD 'local-app';

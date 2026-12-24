@@ -1,0 +1,22 @@
+package com.example.subscription.finance.application.port;
+
+/** 거래 유형. 거래, 변경 이력, 요청 번호 기록에 이름이 그대로 남는다. */
+public enum OperationType {
+    // catalog, subscription
+    MANAGE_PLAN, MANAGE_POLICY,
+    START_SUBSCRIPTION, SCHEDULE_CHANGE, WITHDRAW_CHANGE, APPLY_CHANGE, SUSPEND_SUBSCRIPTION, RESTORE_SUBSCRIPTION,
+    // billing, finance.issuance
+    PLAN_CYCLE, MOVE_COLLECTION_DATE, FINALIZE_CYCLE, CHARGE_UPGRADE,
+    // finance.settlement, collections
+    RECORD_RECEIPT, IDENTIFY_RECEIPT, ALLOCATE, REVERSE_ALLOCATION, REVERSE_RECEIPT,
+    // finance.approval, finance.adjustment
+    REQUEST_APPROVAL, DECIDE_APPROVAL, EXECUTE_APPROVAL,
+    // finance.refund
+    DISPATCH_REFUND, RESOLVE_REFUND, RECORD_CHARGEBACK,
+    // payment
+    CHANGE_PAYMENT_METHOD, PREPARE_PAYMENT, DISPATCH_PAYMENT, RESOLVE_PAYMENT, STOP_COLLECTION,
+    // receivables, reconciliation, integration
+    MARK_OVERDUE, SET_DISPUTE, CLOSE_PERIOD,
+    REGISTER_EXTERNAL_TRANSACTION, MANAGE_RECONCILIATION_CASE, FINISH_RECOVERY_CHECK, SWITCH_EXTERNAL_REQUESTS,
+    HANDLE_DELIVERY
+}

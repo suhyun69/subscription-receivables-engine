@@ -4,11 +4,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 현재 상태
 
-구독 청구 및 채권 관리 서비스. 문서와 TLA+ 명세(`spec/`)만 있고 애플리케이션 코드와 빌드 설정은 없다. 빌드·테스트 명령은 해당 파일이 생기면 아래 "명령"에 추가한다.
+구독 청구 및 채권 관리 서비스. 문서, TLA+ 명세(`spec/`), 공통 계약(스키마와 모듈 인터페이스)까지 있고 업무 모듈은 `docs/plan.md`의 단계대로 구현한다. 모든 모듈이 병합되기 전에는 애플리케이션이 시작되지 않고 테스트로만 실행한다.
 
 ## 명령
 
 ```bash
+# 전체 테스트. PostgreSQL 컨테이너를 쓰므로 Docker가 실행 중이어야 한다
+./gradlew test
+./gradlew test --tests '*SchemaConstraintTest'
+./gradlew test --tests 'com.example.subscription.finance.*'
+
 # docs에서 버전이 가장 높은 PRD와 TDD로 docs/prd-tdd-map.html을 다시 만든다
 node tools/prd-tdd-map/build.js
 
@@ -31,7 +36,7 @@ spec/tlc.sh -v R07_bad_noreserve   # 반례까지 출력
 
 ## 설계의 큰 그림
 
-아직 구현된 것이 아니다. 결정은 `docs/requirements.md`와 `docs/architecture.md`에 있고, TDD와 다르면 이 두 문서를 따른다. Java 21, Spring Boot, PostgreSQL, 모듈러 모놀리스. 캐시와 메시지 브로커는 쓰지 않는다.
+결정은 `docs/requirements.md`와 `docs/architecture.md`에 있고, TDD와 다르면 이 두 문서를 따른다. Java 21, Spring Boot, PostgreSQL, 모듈러 모놀리스. 캐시와 메시지 브로커는 쓰지 않는다.
 
 - 흐름: 구독 계약 → 청구 회차 → 청구서 확정과 채권 발생 → 결제·수납 → 충당 → 조정·환불·상각.
 - 채권 금액의 원천은 추가만 가능한 `receivable_movements`다. `receivables`의 금액은 같은 트랜잭션에서 갱신하는 조회용 투영이다. 확정 금액은 덮어쓰지 않고 조정 거래로 정정한다.

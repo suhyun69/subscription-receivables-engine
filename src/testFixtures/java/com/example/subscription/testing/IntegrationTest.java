@@ -1,0 +1,62 @@
+package com.example.subscription.testing;
+
+import java.lang.annotation.ElementType;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+
+import com.example.subscription.payment.adapter.pg.FakePaymentProvider;
+import org.junit.jupiter.api.extension.BeforeEachCallback;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.ExtensionContext;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.util.TestPropertyValues;
+import org.springframework.context.ApplicationContextInitializer;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.ContextConfiguration;
+import org.springframework.test.context.junit.jupiter.SpringExtension;
+
+/**
+ * 실제 PostgreSQL과 애플리케이션 전체를 쓰는 테스트. 테스트마다 DB를 비우고 시계를 처음으로 돌린다.
+ * 병합되지 않은 모듈은 {@link FakePorts}가 대신한다.
+ */
+@Target(ElementType.TYPE)
+@Retention(RetentionPolicy.RUNTIME)
+@SpringBootTest
+@ActiveProfiles("test")
+@ContextConfiguration(initializers = IntegrationTest.Database.class)
+@ExtendWith(IntegrationTest.Clean.class)
+public @interface IntegrationTest {
+
+    final class Database implements ApplicationContextInitializer<ConfigurableApplicationContext> {
+
+        @Override
+        public void initialize(ConfigurableApplicationContext context) {
+            TestPropertyValues.of(
+                    "spring.datasource.url=" + TestPostgres.url(),
+                    "spring.datasource.username=" + TestPostgres.APP_USER,
+                    "spring.datasource.password=" + TestPostgres.APP_PASSWORD,
+                    "spring.datasource.hikari.maximum-pool-size=20",
+                    "spring.flyway.user=" + TestPostgres.ownerUser(),
+                    "spring.flyway.password=" + TestPostgres.ownerPassword(),
+                    "spring.flyway.placeholders.app_role=" + TestPostgres.APP_USER,
+                    "receivables.recovery-epoch=0",
+                    "receivables.payment-provider=fake").applyTo(context);
+            // 먼저 등록해 두면 운영용 시계가 만들어지지 않는다.
+            context.getBeanFactory().registerSingleton("clock", new MutableClock());
+        }
+    }
+
+    final class Clean implements BeforeEachCallback {
+
+        @Override
+        public void beforeEach(ExtensionContext context) throws Exception {
+            var application = SpringExtension.getApplicationContext(context);
+            TestPostgres.reset();
+            application.getBean(MutableClock.class).reset();
+            application.getBean(FakePaymentProvider.class).reset();
+            application.getBeansOfType(Resettable.class).values().forEach(Resettable::reset);
+        }
+    }
+}
