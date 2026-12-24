@@ -38,6 +38,8 @@ public @interface IntegrationTest {
                     "spring.datasource.username=" + TestPostgres.APP_USER,
                     "spring.datasource.password=" + TestPostgres.APP_PASSWORD,
                     "spring.datasource.hikari.maximum-pool-size=20",
+                    // 설정이 다른 컨텍스트가 함께 떠 있으므로, 쓰지 않는 연결까지 잡으면 PostgreSQL의 한도를 넘는다.
+                    "spring.datasource.hikari.minimum-idle=2",
                     "spring.flyway.user=" + TestPostgres.ownerUser(),
                     "spring.flyway.password=" + TestPostgres.ownerPassword(),
                     "spring.flyway.placeholders.app_role=" + TestPostgres.APP_USER,
