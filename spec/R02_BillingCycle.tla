@@ -7,6 +7,7 @@ CONSTANTS MaxDay,
   Design  \* "safe"
           \* "drift":       다음 시작일을 직전 시작일의 날짜로 정한다
           \* "shiftdue":    결제 예정일을 옮길 때 납부기한도 옮긴다
+          \* "latecollect": 결제 예정일을 납부기한 뒤로도 옮긴다
           \* "doublecount": 즉시 변경의 차액을 다음 회차에도 넣는다
           \* "nocap":       할인 합계에 상한이 없다
           \* "overwrite":   확정 뒤 조정 거래 없이 금액을 다시 계산한다
@@ -65,9 +66,11 @@ Finalize(d) ==
 \* 기준일 변경은 다음 미확정 회차부터 적용되고 그 사이가 보정 회차가 된다
 ChangeAnchor == n > 0 /\ anchor = 4 /\ anchor' = 2 /\ UNCHANGED <<today, cycles, owed, price, changes, recs>>
 
+\* 결제 예정일은 납부기한까지만 옮길 수 있다 (Q35)
 MoveCollect(i) ==
   /\ cycles[i].collect = cycles[i].issued
-  /\ cycles' = [cycles EXCEPT ![i].collect = @ + 1,
+  /\ cycles[i].collect + 1 <= cycles[i].due \/ Design = "latecollect"
+  /\ cycles' = [cycles EXCEPT ![i].collect = @ + (IF Design = "latecollect" THEN 2 ELSE 1),
                               ![i].due = IF Design = "shiftdue" THEN @ + 1 ELSE @]
   /\ UNCHANGED <<today, owed, anchor, price, changes, recs>>
 
@@ -109,6 +112,7 @@ R02_03_CollectDateOnly ==
   [][\A i \in 1..n : cycles'[i].collect # cycles[i].collect =>
        /\ cycles'[i].start = cycles[i].start /\ cycles'[i].end = cycles[i].end
        /\ cycles'[i].due = cycles[i].due]_vars
+R02_03_CollectByDue == \A i \in 1..n : cycles[i].collect <= cycles[i].due
 R02_05_ChangeRecordedOnce ==
   \A c \in changes \cap {"up", "down"} : Cardinality({r \in recs : r.ch = c}) = 1
 R02_07_DiscountWithinBase ==

@@ -10,11 +10,12 @@ CONSTANTS Subs, MaxDay,
           \* "invoicefirst":   예약 변경보다 회차 확정을 먼저 한다
           \* "blindrestore":   미납을 모두 내면 상태를 보지 않고 이용 중으로 바꾼다
           \* "nopreviewcheck": 확인한 예상 결과와 비교하지 않고 적용한다
+          \* "forceheld":      보류된 예약을 다시 확인받지 않고 적용한다
           \* "editversion":    발행한 요금제를 고치고 청구 금액은 요금제를 참조한다
 
 VARIABLES day, sale, price,
           sub,        \* [st, ver, joined]
-          chg,        \* 예약 변경 [st, kind, eff, seen]
+          chg,        \* 예약 변경 [st, kind, eff, seen, re]. re는 보류된 뒤 다시 확인받았는가
           picked,     \* 미리 읽어 둔 예약 ("applystale"만 쓴다)
           basis,      \* 예상 금액의 계산 근거. 청구나 수납이 일어나면 바뀐다
           invoices,
@@ -27,7 +28,7 @@ vars == <<day, sale, price, sub, chg, picked, basis, invoices, onSale, withdrawn
 Versions == {"v1", "v2"}
 Eff == [v1 |-> 0, v2 |-> 1]
 Kinds == {"upgrade", "pause", "cancel"}
-NoChg == [st |-> "none", kind |-> "upgrade", eff |-> 0, seen |-> 0]
+NoChg == [st |-> "none", kind |-> "upgrade", eff |-> 0, seen |-> 0, re |-> FALSE]
 
 TypeOK ==
   /\ day \in 0..MaxDay
@@ -35,7 +36,7 @@ TypeOK ==
   /\ sub \in [Subs -> [st: {"none", "chosen", "active", "paused", "suspended", "cancelled"},
                        ver: Versions, joined: Versions]]
   /\ chg \in [Subs -> [st: {"none", "scheduled", "applied", "withdrawn", "held"},
-                       kind: Kinds, eff: 0..MaxDay+1, seen: 0..1]]
+                       kind: Kinds, eff: 0..MaxDay+1, seen: 0..1, re: BOOLEAN]]
   /\ invoices \subseteq [s: Subs, day: 0..MaxDay, ver: Versions, amount: 1..3]
 
 Init ==
@@ -77,13 +78,19 @@ EditVersion ==
 Schedule(s, k) ==
   /\ chg[s].st = "none"
   /\ sub[s].st = "active" \/ (k = "cancel" /\ sub[s].st \in {"paused", "suspended"})
-  /\ chg' = [chg EXCEPT ![s] = [st |-> "scheduled", kind |-> k, eff |-> day + 1, seen |-> basis[s]]]
+  /\ chg' = [chg EXCEPT ![s] = [st |-> "scheduled", kind |-> k, eff |-> day + 1, seen |-> basis[s], re |-> FALSE]]
   /\ UNCHANGED <<day, sale, price, sub, picked, basis, invoices, onSale, withdrawn, applied, appliedAs>>
 
 Withdraw(s) ==
   /\ chg[s].st \in {"scheduled", "held"}
   /\ chg' = [chg EXCEPT ![s].st = "withdrawn"] /\ withdrawn' = withdrawn \cup {s}
   /\ UNCHANGED <<day, sale, price, sub, picked, basis, invoices, onSale, applied, appliedAs>>
+
+\* 보류된 예약의 새 예상 결과를 다시 확인받는다. 적용일은 그대로라 바로 적용할 차례가 된다 (Q36)
+Reconfirm(s) ==
+  /\ chg[s].st = "held"
+  /\ chg' = [chg EXCEPT ![s] = [@ EXCEPT !.st = "scheduled", !.seen = basis[s], !.re = TRUE]]
+  /\ UNCHANGED <<day, sale, price, sub, picked, basis, invoices, onSale, withdrawn, applied, appliedAs>>
 
 \* 청구나 수납이 일어나 예상 금액이 달라진다
 Disturb(s) ==
@@ -97,12 +104,13 @@ Pick(s) ==
   /\ UNCHANGED <<day, sale, price, sub, chg, basis, invoices, onSale, withdrawn, applied, appliedAs>>
 
 Apply(s) ==
-  /\ IF Design = "applystale" THEN s \in picked ELSE chg[s].st = "scheduled" /\ Due(s)
+  /\ IF Design = "applystale" THEN s \in picked
+     ELSE Due(s) /\ (chg[s].st = "scheduled" \/ (Design = "forceheld" /\ chg[s].st = "held"))
   /\ picked' = picked \ {s}
   /\ LET k == chg[s].kind
          same == chg[s].seen = basis[s]
          ok == /\ k = "cancel" \/ sub[s].st = "active"
-               /\ k # "upgrade" \/ same \/ Design = "nopreviewcheck"
+               /\ k # "upgrade" \/ same \/ Design = "nopreviewcheck" \/ chg[s].st = "held"
      IN IF ok
         THEN /\ chg' = [chg EXCEPT ![s].st = "applied"]
              /\ applied' = [applied EXCEPT ![s] = @ + 1]
@@ -131,7 +139,7 @@ Invoice(s) ==
 Next ==
   \/ Tick \/ BulkUpdate \/ EditVersion
   \/ \E v \in Versions : StopSale(v)
-  \/ \E s \in Subs : \/ Start(s) \/ Withdraw(s) \/ Disturb(s) \/ Pick(s) \/ Apply(s)
+  \/ \E s \in Subs : \/ Start(s) \/ Withdraw(s) \/ Reconfirm(s) \/ Disturb(s) \/ Pick(s) \/ Apply(s)
                      \/ Suspend(s) \/ Restore(s) \/ Invoice(s)
                      \/ \E v \in Versions : Choose(s, v)
                      \/ \E k \in Kinds : Schedule(s, k)
@@ -168,4 +176,8 @@ R01_07_InvoiceUnchanged ==
 
 \* 도달 확인: 요금제를 바꾸기 전과 후의 청구가 모두 있고 금액이 다르다
 NeverBothPrices == ~\E i, j \in invoices : i.s = j.s /\ i.amount # j.amount
+\* 도달 확인: 보류됐던 요금제 변경이 다시 확인받아 적용되고, 바뀐 요금으로 청구된다
+NeverBilledAfterReconfirm ==
+  ~\E i \in invoices : LET c == chg[i.s] IN
+     c.re /\ c.st = "applied" /\ c.kind = "upgrade" /\ sub[i.s].joined = "v1" /\ i.ver = "v2"
 =============================================================================
