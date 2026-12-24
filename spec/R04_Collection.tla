@@ -77,7 +77,7 @@ Crash ==
 Deposit == Bal > 0 /\ paid' = owed
   /\ UNCHANGED <<day, owed, sub, stopped, used, cards, st, pg, notice, mem, crashes, badSend, charges>>
 \* 추가 청구나 재발행으로 받을 돈이 늘어난다. 회수가 끝났으면 다시 시작하되 횟수는 이어서 세고,
-\* 중단된 회수는 다시 시작하지 않는다(Q34, Q37)
+\* 중단된 회수는 다시 시작하지 않는다(Q34, Q37, Q42)
 AddCharge ==
   /\ charges = 0 /\ charges' = 1 /\ owed' = owed + 1
   /\ used' = IF Design = "resetoncharge" THEN 0 ELSE used
