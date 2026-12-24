@@ -28,7 +28,7 @@
 | 충당 취소로 되살아난 미수는 담당자가 처리 | TD-10 |
 | 상각은 고객에게 알리지 않고, 이벤트의 금액 이름을 통일 | TD-09, TD-15 |
 | 감액의 정정과 운영자의 추가 청구, 그 뒤의 납부기한과 자동결제 | DEC-08, DEC-11, TD-08, TD-09, TD-11, T-13 |
-| 결제사를 거치지 않은 수납의 환불, 잘못 등록한 입금의 수납 취소 | DEC-10, TD-10, TD-14 |
+| 결제사를 거치지 않은 수납의 환불, 잘못 등록한 입금의 수납 취소와 재등록 | DEC-10, TD-03, TD-10, TD-13, TD-14, INV-07 |
 | 보류된 예약 변경의 미리보기와 재확인 API | TD-14 |
 | 연체 안내의 중복 방지 기준 | TD-12 |
 | 채권 인식 정책을 정책 종류에서 뺌 | TD-02, TD-03, TD-04, TD-08, INV-11 |
@@ -256,7 +256,7 @@ erDiagram
 | receivables | id, cycle_id UNIQUE, customer_id, due_date, zero_charge, disputed, principal_net, allocated_net, written_off_net, balance, version, opened_at | R03-02, R08-01/05 |
 | financial_operations | id, operation_key UNIQUE, type, actor, reason, correlation_id, approval_id nullable, occurred_at, posting_date, recorded_at | R06-03, R07-07 |
 | receivable_movements | id, receivable_id, operation_id, seq, kind, amount_signed, balance_after, ref_document_id, ref_allocation_id, reverses_movement_id, posting_date | R07-01/06, R08-02/03 |
-| receipts | id, customer_id nullable, source, source_account, external_txn_id, gross_amount, returned_amount, allocated_amount, refund_reserved_amount, status, received_at, proof_ref, version | R05-01/02/06 |
+| receipts | id, customer_id nullable, replaces_receipt_id nullable, source, source_account, external_txn_id, gross_amount, returned_amount, allocated_amount, refund_reserved_amount, status, received_at, proof_ref, version | R05-01/02/06 |
 | allocations | id, operation_id, receipt_id, receivable_id, signed_amount, reverses_allocation_id nullable, reason, posting_date, recorded_at, seq (기록한 순서) | R05-03/04/05/07 |
 | receipt_movements | id, receipt_id, operation_id, seq, kind, amount_signed, available_after, allocation_id, refund_id, reversal_ref, posting_date | R05-06/07, R07-04 |
 | payment_attempts | id, receivable_id, attempt_no, amount, provider, payment_method_id, provider_request_key, provider_txn_id nullable, status, failure_class, requested_at, resolved_at | R03-04/05, R04-01 |
@@ -697,6 +697,7 @@ Allocate(receiptId, allocations[], operationKey):
 - 환불 상태 REQUESTED → DISPATCHING → UNKNOWN | SUCCEEDED | FAILED. 미확인 환불은 H를 유지하며 동일 request key로 결과 확인; 확정 실패 시 H 해제. 확정 성공 시 H 감소, R 증가를 같은 TX에서 처리. 부분 성공/부분 반환은 외부 거래 ID별 독립 성공금액 검증.
 - 결제사를 거치지 않은 수납(계좌입금 등)은 담당자가 직접 송금해 환불한다(requirements.md Q43). 승인 실행 때 H에 묶고, 송금 거래번호와 증빙을 등록하면 확정 성공, 송금하지 못한 사유를 등록하면 확정 실패로 처리한다. 외부 호출이 없으므로 DISPATCHING과 UNKNOWN을 거치지 않으며, 등록 전에는 REQUESTED로 남는다. 복원 뒤 대조가 끝나지 않았으면 승인 실행을 막는다(R08-06).
 - 잘못 등록한 입금은 승인받아 수납 취소(`REVERSE_RECEIPT`)로 바로잡는다(requirements.md Q44). 유효 충당을 최근 것부터 모두 풀고 수납 전액을 CANCELLATION으로 기록한다. 원래 수납과 충당 기록은 남는다. 묶인 환불이 있거나 이미 반환된 금액이 있으면 거부한다. 결제사가 확인한 카드 수납은 대상이 아니며 환불이나 강제 취소로 처리한다. 되살아난 미수의 자동결제와 이용정지는 담당자가 처리한다(Q39).
+- 취소한 입금은 취소된 수납을 지정해(`replaces_receipt_id`) 같은 거래번호로 다시 등록한다(requirements.md Q45). 취소된 수납마다 한 번이다. 지정하지 않은 같은 거래번호는 반복 전달로 보고 이미 있는 수납을 돌려준다. 외부 거래와의 비교는 취소되지 않은 수납으로 한다.
 - 외부 차지백/강제 취소가 먼저 발생하면 현재 예약 및 충당 관계를 확인하고, 필요한 유효 충당을 취소하여 반환된 금액을 반영한다. 고객의 지급 의무 종료 여부는 별도 credit/void policy에 의한다. 관계 없는 채권을 임의 차감하지 않는다.
 - 동시에 환불 요청과 강제 반환이 겹쳐 `R > G` 또는 기존 유효 반환 예약과 모순되는 외부 자료가 오면 raw event는 보존하고 reconcile case를 생성한다. 실제 PG 거래 사실과 내부 금액이 모순된 경우 추가 지급 차단 및 상태 조회 후 승인된 정정; 사용 가능한 잔액이 음수가 되는 원장 반영 금지.
 
@@ -903,8 +904,11 @@ ALTER TABLE receipts ADD CONSTRAINT ck_receipt_balance CHECK (
 );
 
 -- PRD R03-05: 업무 명령/경제적 거래/메시지의 ID는 각각 독립
-ALTER TABLE receipts ADD CONSTRAINT uq_receipt_txn
-  UNIQUE(source, source_account, external_txn_id);
+-- requirements.md Q45: 처음 등록은 거래번호마다 하나, 재등록은 취소된 수납마다 하나
+CREATE UNIQUE INDEX uq_receipt_txn ON receipts(source, source_account, external_txn_id)
+  WHERE replaces_receipt_id IS NULL;
+CREATE UNIQUE INDEX uq_receipt_replaces ON receipts(replaces_receipt_id);
+-- 지정한 수납이 취소됐고 거래번호가 같은지는 저장할 때 트리거로 확인한다
 ALTER TABLE financial_operations ADD CONSTRAINT uq_operation UNIQUE(operation_key);
 ALTER TABLE inbox_events ADD CONSTRAINT uq_inbox UNIQUE(source,event_id);
 ALTER TABLE idempotency_records ADD CONSTRAINT uq_command UNIQUE(scope,key);
@@ -940,7 +944,7 @@ ALTER TABLE receipt_movements ADD CONSTRAINT uq_receipt_seq UNIQUE(receipt_id,se
 | INV-04 | P,A,W,B>=0 및 P=A+W+B | check, TX-ADJUST, T-09/T-11 |
 | INV-05 | 수납금 G=R+A_r+U, H<=U, U>=0 | check, paired movements, T-09/T-10 |
 | INV-06 | 채권·수납의 allocation 합은 paired movement와 정확히 일치 | TX atomic, T-13/T-14 |
-| INV-07 | 동일 외부 거래/operation은 원본 경제적 효과 최대 1회 | unique + payload check, T-06/T-07 |
+| INV-07 | 동일 외부 거래/operation은 원본 경제적 효과 최대 1회. 취소된 수납의 재등록은 취소된 수납마다 1회(requirements.md Q45) | unique + payload check, T-06/T-07 |
 | INV-08 | UNKNOWN 또는 DISPATCHING attempt 존재 시 해당 채권의 새 attempt 금지 | unique + state guard, T-07 |
 | INV-09 | 동일 attempt 재전송은 같은 request key와 payload | immutable attempt, T-07 |
 | INV-10 | cancel/pause/suspend만으로 P,A,W,B 변화 없음 | 모듈 명령 경계, T-12 |
@@ -1005,7 +1009,7 @@ ALTER TABLE receipt_movements ADD CONSTRAINT uq_receipt_seq UNIQUE(receipt_id,se
 | POST /admin/receivables/{id}/adjustments/preview | 조정 금액·충당 취소·잔액 예상 | TD-09 |
 | POST /admin/receivables/{id}/adjustments | 감액/추가/취소/재발행 승인 요청 | TD-08/09 |
 | POST /admin/receivables/{id}/writeoffs | 상각 승인 요청 | TD-09 |
-| POST /admin/receipts | 입금 확정 또는 증빙 확인 케이스 생성 | TD-10 |
+| POST /admin/receipts | 입금 확정 또는 증빙 확인 케이스 생성. 취소된 수납을 지정하면 재등록 | TD-10 |
 | POST /admin/receipts/{id}/match | 미확인 고객 수납 매칭 | TD-10/16 |
 | POST /admin/receipts/{id}/allocations | 복수 채권에 금액 명시 | TD-10 |
 | POST /admin/allocations/{id}/reverse | 충당 취소 신청 | TD-10 |
