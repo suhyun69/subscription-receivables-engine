@@ -19,14 +19,14 @@ node tools/prd-tdd-map/build.js <prd.md> <tdd.md>
 ## 문서
 
 - `docs/subscription-receivables-prd-v*.md`: 기획서. 상세 요구사항 ID는 `R01-01` 형식, 검수 시나리오는 `UAT-01` 형식이다.
-- `docs/subscription-receivables-tdd-v*.md`: 기술설계서. 설계 `TD-xx`, 불변식 `INV-xx`(TD-13), 테스트 `T-xx`(TD-18), 정책 결정 `DEC-xx`(TD-02). `DEC`의 `OPEN`은 아직 정해지지 않은 정책이다.
+- `docs/subscription-receivables-tdd-v*.md`: 기술설계서. 설계 `TD-xx`, 불변식 `INV-xx`(TD-13), 테스트 `T-xx`(TD-18), 정책 결정 `DEC-xx`(TD-02). `DEC`의 `OPEN`·`PROPOSED` 표시는 TDD 작성 당시의 것이다. 정책은 `docs/requirements.md`의 "정한 것"을 따른다.
 - TDD의 `[PRD:Rxx-xx]` 코멘트와 부록 A 추적표(RTM)의 "관련 설계" 열은 양방향으로 일치해야 한다. 한쪽을 고치면 다른 쪽도 고친다.
-- `docs/prd-tdd-map.html`은 생성물이다. 화면은 `tools/prd-tdd-map/template.html`을 고치고 다시 빌드한다. 연결선은 TDD의 코멘트, `TD-xx.` 절 제목, 표의 `PRD` 열 표기를 읽어 그리므로 표기를 바꾸면 선이 빠진다.
+- `docs/prd-tdd-map.html`은 생성물이다. 화면은 `tools/prd-tdd-map/template.html`을 고치고 다시 빌드한다. 연결선은 TDD의 코멘트, `TD-xx.` 절 제목, 표의 `PRD` 열, `docs/requirements.md`의 규칙 표·`(사용자 결정, Qxx)`·"설계와 연결" 표, `docs/architecture.md`의 "정한 것" 표를 읽어 그리므로 표기를 바꾸면 선이 빠진다.
 - `docs/templates/`: 단계별 산출물(`docs/requirements.md`, `docs/architecture.md`, `docs/plan.md`)의 형식.
 
 ## 설계의 큰 그림
 
-TDD의 설계 제안이며 구현된 것이 아니다. Java 21, Spring Boot, PostgreSQL, 모듈러 모놀리스.
+아직 구현된 것이 아니다. 결정은 `docs/requirements.md`와 `docs/architecture.md`에 있고, TDD와 다르면 이 두 문서를 따른다. Java 21, Spring Boot, PostgreSQL, 모듈러 모놀리스. 캐시와 메시지 브로커는 쓰지 않는다.
 
 - 흐름: 구독 계약 → 청구 회차 → 청구서 확정과 채권 발생 → 결제·수납 → 충당 → 조정·환불·상각.
 - 채권 금액의 원천은 추가만 가능한 `receivable_movements`다. `receivables`의 금액은 같은 트랜잭션에서 갱신하는 조회용 투영이다. 확정 금액은 덮어쓰지 않고 조정 거래로 정정한다.
@@ -51,7 +51,7 @@ TDD의 설계 제안이며 구현된 것이 아니다. Java 21, Spring Boot, Pos
 
 ## 명세
 
-- 요구사항의 규칙은 참/거짓으로 판정되는 한 문장이다. 규칙마다 불변식이나 시간 속성을 하나 이상 둔다.
+- 요구사항의 규칙은 참/거짓으로 판정되는 한 문장이다. 규칙마다 불변식이나 시간 속성을 하나 이상 둔다. 예외: `docs/requirements.md`에서 확인 방법이 "테스트"인 규칙(화면·조회·산식)은 명세에서 빼고 이름이 대응하는 테스트로 확인한다.
 - 안전한 설계 모델은 통과하고, 잘못된 설계 모델은 의도한 규칙에서 반례가 나와야 한다.
 - 명세를 바꾸면 `spec/tlc.sh`로 관련 모델을 다시 검사한다.
 
