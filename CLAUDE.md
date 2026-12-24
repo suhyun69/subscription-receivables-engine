@@ -1,0 +1,70 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## 현재 상태
+
+구독 청구 및 채권 관리 서비스. 아직 문서만 있고 애플리케이션 코드, 빌드 설정, 명세(`spec/`)는 없다. 빌드·테스트·TLC 명령은 해당 파일이 생기면 아래 "명령"에 추가한다.
+
+## 명령
+
+```bash
+# docs에서 버전이 가장 높은 PRD와 TDD로 docs/prd-tdd-map.html을 다시 만든다
+node tools/prd-tdd-map/build.js
+
+# 버전을 직접 지정한다
+node tools/prd-tdd-map/build.js <prd.md> <tdd.md>
+```
+
+## 문서
+
+- `docs/subscription-receivables-prd-v*.md`: 기획서. 상세 요구사항 ID는 `R01-01` 형식, 검수 시나리오는 `UAT-01` 형식이다.
+- `docs/subscription-receivables-tdd-v*.md`: 기술설계서. 설계 `TD-xx`, 불변식 `INV-xx`(TD-13), 테스트 `T-xx`(TD-18), 정책 결정 `DEC-xx`(TD-02). `DEC`의 `OPEN`은 아직 정해지지 않은 정책이다.
+- TDD의 `[PRD:Rxx-xx]` 코멘트와 부록 A 추적표(RTM)의 "관련 설계" 열은 양방향으로 일치해야 한다. 한쪽을 고치면 다른 쪽도 고친다.
+- `docs/prd-tdd-map.html`은 생성물이다. 화면은 `tools/prd-tdd-map/template.html`을 고치고 다시 빌드한다. 연결선은 TDD의 코멘트, `TD-xx.` 절 제목, 표의 `PRD` 열 표기를 읽어 그리므로 표기를 바꾸면 선이 빠진다.
+- `docs/templates/`: 단계별 산출물(`docs/requirements.md`, `docs/architecture.md`, `docs/plan.md`)의 형식.
+
+## 설계의 큰 그림
+
+TDD의 설계 제안이며 구현된 것이 아니다. Java 21, Spring Boot, PostgreSQL, 모듈러 모놀리스.
+
+- 흐름: 구독 계약 → 청구 회차 → 청구서 확정과 채권 발생 → 결제·수납 → 충당 → 조정·환불·상각.
+- 채권 금액의 원천은 추가만 가능한 `receivable_movements`다. `receivables`의 금액은 같은 트랜잭션에서 갱신하는 조회용 투영이다. 확정 금액은 덮어쓰지 않고 조정 거래로 정정한다.
+- 채권 잔액 `B = P - A - W`(순확정액 - 충당 - 상각), 수납금 `G = R + A_r + U`(반환 + 충당 + 미충당).
+- 모듈은 다른 모듈의 테이블을 직접 고치지 않는다. 여러 모듈에 걸친 금액 거래는 finance 서비스가 한 DB 트랜잭션으로 조율하고, 고객별 락으로 직렬화한다.
+- 외부 결제 호출은 DB 트랜잭션 밖에서 한다. 결과를 모르면 실패가 아니라 `UNKNOWN`이고, 확인될 때까지 새 결제 시도를 막는다.
+- 외부 전달은 Outbox, 수신은 Inbox를 쓰며 중복 수신을 전제로 한다.
+
+## 작업 흐름
+
+요구사항 → 명세(.tla) → 모델(.cfg) → TLC 통과 → 계획 → 코드 순서다. 단계별 지시와 끝나는 조건은 `docs/prompts/`에 있다. 앞 단계의 조건을 채우고 사용자에게 확인받기 전에는 다음 단계로 가지 않는다.
+
+| 단계 | 지시 | 산출물 |
+|---|---|---|
+| 1 | `docs/prompts/1-requirements.md` | `docs/requirements.md`, `docs/architecture.md` |
+| 2 | `docs/prompts/2-spec.md` | `spec/RNN_이름.tla`(`NN`은 두 자리 번호, R01~R10), 안전/잘못된 설계별 `.cfg`, `spec/tlc.sh` |
+| 3 | `docs/prompts/3-plan.md` | `docs/plan.md` |
+| 4 | `docs/prompts/4-implement.md` | 코드, `docs/spec-mapping.md`, 이름 대응 테스트 |
+
+- 1~3단계에서는 코드를 쓰지 않는다.
+- 정하지 않은 것을 추측하지 않는다. `docs/requirements.md`의 "정하지 않은 것"에 선택지와 추천을 적어 묻고, 답을 받으면 "정한 것"으로 옮긴다. "정한 것"에는 원문에 근거가 있거나 사용자가 답한 것만 적는다.
+
+## 명세
+
+- 요구사항의 규칙은 참/거짓으로 판정되는 한 문장이다. 규칙마다 불변식이나 시간 속성을 하나 이상 둔다.
+- 안전한 설계 모델은 통과하고, 잘못된 설계 모델은 의도한 규칙에서 반례가 나와야 한다.
+- 명세를 바꾸면 `spec/tlc.sh`로 관련 모델을 다시 검사한다.
+
+## 코드
+
+- 명세의 액션 하나를 메서드나 DB 트랜잭션 하나에 대응시키고 `@TlaAction`을 붙인다. 변수와 상수에는 `@TlaVariable`, `@TlaConstant`를 붙인다.
+- 불변식마다 동작을 확인하는 테스트를 쓰고 `@TlaInvariant`를 붙인다.
+- 코드가 명세와 다르게 동작해야 하면 코드를 쓰지 말고 보고한다. 명세를 먼저 고친다.
+
+## 병렬 작업
+
+- `docs/plan.md`에서 맡은 파일만 고친다. 다른 파일이 필요하면 멈추고 보고한다.
+- 명세와 공통 계약은 고치지 않는다. 틀렸다고 보이면 보고한다.
+- `README.md`, `docs/spec-mapping.md`, 이름 대응 테스트는 통합 작업만 고친다.
+- end-to-end 검증은 포트가 겹치므로 통합 작업에서 한 번에 하나만 돌린다.
+- 테스트가 통과하면 자기 브랜치에 커밋한다.
