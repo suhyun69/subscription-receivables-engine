@@ -2,6 +2,7 @@
 (* R08: 채권 원장, 과거 잔액, 마감, 백업 복원.
    Part = "ledger":  3원짜리 채권과 4원짜리 수납금. 거래마다 한 번씩 일어날 수 있다
    Part = "restore": DB를 과거 백업으로 되돌린 뒤의 자동결제
+   채권은 2일에 생기고 돈은 1일에 들어왔을 수 있다.
    복원하면 백업 뒤의 기록이 사라지므로 R08-02, R08-04는 복원이 없을 때만 성립한다. *)
 EXTENDS Integers, Sequences, FiniteSets
 CONSTANTS Part, Ops, MaxDay,
@@ -11,6 +12,8 @@ CONSTANTS Part, Ops, MaxDay,
           \* "fixrow":       잘못 적은 변동 기록을 고친다
           \* "lastbalance":  과거 잔액을 마지막 기록의 변동 후 잔액으로 구한다
           \* "postoriginal": 늦게 확인된 거래를 마감된 날짜에 넣는다
+          \* "beforeorigin": 충당을 채권이 생기기 전인 입금일에 넣는다
+          \* "unregistered": 사라진 결제를 수납으로 등록하지 않고 대조를 끝낸다
           \* "autoresume":   복원한 뒤 자동결제가 바로 다시 돈다
 
 VARIABLES day, closed, rows, bal, used, seen, done,
@@ -23,6 +26,9 @@ vars == <<ledgerVars, restoreVars>>
 Delta == [add |-> 1, credit |-> -1, alloc1 |-> -2, alloc2 |-> -2, writeoff |-> -1, return |-> 0]
 Uses  == [add |-> 0, credit |-> 0, alloc1 |-> 2, alloc2 |-> 2, writeoff |-> 0, return |-> 3]
 Got == 4
+OriginDay == 2
+Allocs == {"alloc1", "alloc2"}
+Max(a, b) == IF a > b THEN a ELSE b
 Idx == 1..Len(rows)
 RECURSIVE Sum(_)
 Sum(S) == IF S = {} THEN 0 ELSE LET k == CHOOSE x \in S : TRUE IN rows[k].amt + Sum(S \ {k})
@@ -31,8 +37,8 @@ TypeOK == /\ day \in 1..MaxDay /\ closed \in 0..MaxDay /\ Len(rows) <= Cardinali
           /\ bal \in Int /\ used \in Nat /\ done \subseteq Ops
 
 Init ==
-  /\ day = 1 /\ closed = 0 /\ bal = 3 /\ used = 0 /\ done = {}
-  /\ rows = <<[type |-> "origin", amt |-> 3, post |-> 1, rec |-> 1, after |-> 3]>>
+  /\ day = OriginDay /\ closed = 0 /\ bal = 3 /\ used = 0 /\ done = {}
+  /\ rows = <<[type |-> "origin", amt |-> 3, post |-> OriginDay, rec |-> OriginDay, after |-> 3]>>
   /\ seen = [o \in Ops |-> <<-1, -1>>]
   /\ pgPaid = 0 /\ dbPaid = FALSE /\ auto = TRUE /\ unchecked = FALSE /\ sentUnchecked = FALSE
 
@@ -41,12 +47,14 @@ Close == closed + 1 < day /\ closed' = closed + 1 /\ UNCHANGED <<day, rows, bal,
 Racy == Design \in {"lostupdate", "stalecheck"}
 Read(o) == /\ Racy /\ o \notin done /\ seen[o] = <<-1, -1>>
            /\ seen' = [seen EXCEPT ![o] = <<bal, used>>] /\ UNCHANGED <<day, closed, rows, bal, used, done>>
-\* occ는 외부에서 실제로 일어난 날이다. 마감됐으면 다음 열린 날짜에 넣는다
+\* occ는 외부에서 실제로 일어난 날이다. 마감됐으면 다음 열린 날짜에 넣는다.
+\* 충당은 입금일과 채권 발생일 중 늦은 날에 넣는다(Q50). 채권을 고치는 거래는 채권이 생긴 뒤에만 일어난다
 Post(o, occ) ==
-  /\ o \notin done /\ occ <= day /\ (Racy => seen[o] # <<-1, -1>>)
+  /\ o \notin done /\ occ <= day /\ (o \in Allocs \cup {"return"} \/ occ >= OriginDay) /\ (Racy => seen[o] # <<-1, -1>>)
   /\ LET b == IF Design = "stalecheck" THEN seen[o][1] ELSE Sum(Idx)
          u == IF Design = "stalecheck" THEN seen[o][2] ELSE used
-         post == IF occ > closed \/ Design = "postoriginal" THEN occ ELSE closed + 1
+         due == IF o \in Allocs /\ Design # "beforeorigin" THEN Max(occ, OriginDay) ELSE occ
+         post == IF due > closed \/ Design = "postoriginal" THEN due ELSE closed + 1
      IN /\ b + Delta[o] >= 0 /\ u + Uses[o] <= Got
         /\ rows' = Append(rows, [type |-> o, amt |-> Delta[o], post |-> post, rec |-> day,
                                  after |-> Sum(Idx) + Delta[o]])
@@ -64,10 +72,14 @@ Charge == /\ auto /\ ~dbPaid /\ pgPaid < 3 /\ pgPaid' = pgPaid + 1 /\ dbPaid' = 
           /\ sentUnchecked' = (sentUnchecked \/ unchecked) /\ UNCHANGED <<auto, unchecked>>
 RestoreBackup == /\ dbPaid' = FALSE /\ unchecked' = TRUE
                  /\ auto' = (Design = "autoresume" /\ auto) /\ UNCHANGED <<pgPaid, sentUnchecked>>
-Reconcile == /\ unchecked /\ dbPaid' = (pgPaid > 0) /\ unchecked' = FALSE /\ UNCHANGED <<pgPaid, auto, sentUnchecked>>
+\* 재무 담당자가 결제사에서 확인한 결제를 수납으로 등록한다. 등록하기 전에는 대조를 끝낼 수 없다(Q48)
+RegisterLost == /\ unchecked /\ pgPaid > 0 /\ ~dbPaid /\ dbPaid' = TRUE
+                /\ UNCHANGED <<pgPaid, auto, unchecked, sentUnchecked>>
+Reconcile == /\ unchecked /\ (dbPaid = (pgPaid > 0) \/ Design = "unregistered") /\ unchecked' = FALSE
+             /\ UNCHANGED <<pgPaid, dbPaid, auto, sentUnchecked>>
 TurnOn == /\ ~auto /\ ~unchecked /\ auto' = TRUE /\ UNCHANGED <<pgPaid, dbPaid, unchecked, sentUnchecked>>
 RestoreNext == /\ Part = "restore" /\ UNCHANGED ledgerVars
-               /\ (Charge \/ RestoreBackup \/ Reconcile \/ TurnOn)
+               /\ (Charge \/ RestoreBackup \/ RegisterLost \/ Reconcile \/ TurnOn)
 
 Next == LedgerNext \/ RestoreNext
 Spec == Init /\ [][Next]_vars
@@ -89,6 +101,7 @@ R08_03_PastAnswerStable == [][\A a, k \in 1..MaxDay : k < day => Query(a, k)' = 
 R08_04_ClosedPeriodFrozen ==
   [][\A a \in 1..MaxDay : a <= closed =>
        {i \in 1..Len(rows') : rows'[i].post = a} = {i \in Idx : rows[i].post = a}]_vars
+R08_05_NoAllocationBeforeOrigin == \A k \in Idx : rows[k].type \in Allocs => rows[k].post >= OriginDay
 R08_05_NeverBelowZero == Sum(Idx) >= 0 /\ used <= Got
 R08_06_NoSendBeforeCheck == ~sentUnchecked
 NoDoubleCharge == pgPaid <= 1

@@ -4,7 +4,8 @@
    줄인 것: 상각 취소와 감액 정정에도 승인이 필요하지만(Q04) 여기서는 승인 없이 언제든 일어나게 두었다.
    더 많은 경우를 허용하므로 통과하면 승인이 있을 때도 성립한다. 수납 취소(Q44)도 같다.
    담당자가 직접 송금하는 환불(Q43)은 결과를 등록할 때까지 requested로 남는 환불이다.
-   강제 취소가 환불을 요청 중인 돈까지 건드리는 경우는 차이 건으로 넘기므로 모델에 없다. *)
+   강제 취소가 환불을 요청 중인 돈까지 건드리면 반영하지 않고 차이 건으로 넘긴다. 조사한 뒤 승인받아 반영하는 것(Q49)은
+   쓸 수 있는 금액이 생긴 뒤에 일어나는 Chargeback과 같다. 반영하지 않고 차단만 푸는 것은 금액을 바꾸지 않아 모델에 없다. *)
 EXTENDS Integers, FiniteSets
 CONSTANTS Refunds,
   Design  \* "safe"
@@ -19,6 +20,7 @@ CONSTANTS Refunds,
           \* "noreserve":       요청 중인 환불 금액을 묶지 않는다
           \* "cancelkeeps":     수납을 취소할 때 충당을 풀지 않는다
           \* "cancelheld":      환불을 요청 중인 수납도 취소할 수 있다
+          \* "lateforce":       실패로 확정한 환불이 나중에 성공하면 풀린 돈이 남았는지 보지 않고 반영한다
           \* "unknownasfail":   환불 결과를 모르면 실패로 보고 금액을 푼다
 
 VARIABLES invoice, P, A, W, G, U,
@@ -119,6 +121,11 @@ RefundConfirmed(f) ==
 RefundRejected(f) ==
   /\ f \in open /\ open' = open \ {f} /\ rf' = [rf EXCEPT ![f].st = "fail"]
   /\ UNCHANGED <<invoice, P, A, W, G, U, appr, wo, charged, returned, cr>>
+\* 실패로 확정해 금액을 풀었는데 나중에 성공했다. 풀린 돈이 남아 있을 때만 반영하고, 이미 썼으면 차이 건만 남긴다(Q51)
+RefundSucceedsLate(f) ==
+  /\ rf[f].st = "fail" /\ f \notin open /\ (rf[f].amt <= Free \/ Design = "lateforce")
+  /\ returned' = returned + rf[f].amt /\ U' = U - rf[f].amt /\ rf' = [rf EXCEPT ![f].st = "ok"]
+  /\ UNCHANGED <<invoice, P, A, W, G, appr, wo, charged, open, cr>>
 \* 카드사가 돈을 강제로 되찾아 간다. 미충당에서 먼저 빼고 모자라면 충당을 푼다
 Chargeback(x) ==
   /\ ~charged /\ charged' = TRUE /\ x <= Free + A
@@ -141,7 +148,7 @@ Next ==
                      \/ \E f \in Refunds : RequestRefund(f, x)
   \/ \E k \in Kinds : Stale(k)
   \/ RunCredit \/ RunWriteOff \/ CancelReceipt
-  \/ \E f \in Refunds : RefundTimeout(f) \/ RefundConfirmed(f) \/ RefundRejected(f)
+  \/ \E f \in Refunds : RefundTimeout(f) \/ RefundConfirmed(f) \/ RefundRejected(f) \/ RefundSucceedsLate(f)
 Spec == Init /\ [][Next]_vars
 
 R07_01_InvoiceUnchanged == [][invoice' = invoice]_vars
