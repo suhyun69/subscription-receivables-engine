@@ -55,7 +55,8 @@ code{font:.9em ui-monospace,Menlo,monospace;background:var(--code);padding:1px 4
 blockquote{padding:9px 12px;background:light-dark(#fff8d6,#2b2612);border-radius:6px;font-size:13px;cursor:pointer}
 .cm blockquote{margin:5px 0;padding:6px 10px}.cm>.head .ttl{font-weight:600}
 .ref{padding:0 5px;border-radius:4px;font-weight:700;color:var(--c);background:var(--bg);border:1px solid var(--c);font-size:12px;line-height:1.5}
-tr.n{cursor:pointer}tr.n td:first-child{font-weight:700;color:var(--c)}
+tr.n{cursor:pointer}.rule{margin-top:5px;padding-left:8px;border-left:2px solid var(--c)}.rule small,.done{color:var(--sub);white-space:nowrap}.done{display:block;margin-top:4px;font-size:12px}.done b{color:var(--ink)}
+tr.n td:first-child{font-weight:700;color:var(--c)}
 .hit:not(.sec),.hit>.head{background:color-mix(in srgb,var(--h) 13%,var(--bg))!important}
 .sel:not(.sec),.sel>.head{background:color-mix(in srgb,var(--h) 26%,var(--bg))!important}
 footer{display:flex;align-items:center;gap:8px;height:46px;padding:0 16px;border-top:1px solid var(--rule);overflow-x:auto;white-space:nowrap;font-size:13px}
@@ -71,6 +72,7 @@ footer .m{border-style:dashed}
 <div class="seg" id="levels"><button data-v="1">한눈에</button><button data-v="2">항목별</button><button data-v="3">원문 전체</button></div>
 <div class="kinds">
 <label><input type="checkbox" id="k-c" checked><svg><line x1="0" y1="3" x2="24" y2="3"/></svg>매칭 코멘트</label>
+<label id="kd"><input type="checkbox" id="k-d" checked><svg><line x1="0" y1="3" x2="24" y2="3" stroke-dasharray="11 3 2 3"/></svg>정한 것</label>
 <label><input type="checkbox" id="k-t"><svg><line x1="0" y1="3" x2="24" y2="3" stroke-dasharray="7 4"/></svg>표의 PRD 열</label>
 <label><input type="checkbox" id="k-m"><svg><line x1="0" y1="3" x2="24" y2="3" stroke-dasharray="1.5 4.5"/></svg>부록 추적표(RTM)</label>
 </div>
@@ -143,6 +145,7 @@ function build(md,root,prd){
       for(const r of rows.slice(2)){const tr=el('tr','',r.map(x=>`<td>${inline(x)}</td>`).join(''));
         if(prd&&/^(R\d\d-\d\d|UAT-\d\d)$/.test(r[0])){reg(tr,r[0],r[0]+' '+r[1]);tr.style.setProperty('--c',color(r[0]))}
         if(pc>=0){reg(tr,'t:'+r[0],(cur.parentNode._label.split(' ')[0])+' '+r[0]);want(tr,refs(r[pc]),'t')}
+        if(!prd&&pc<0&&/^DEC-\d\d$/.test(r[0]))reg(tr,'t:'+r[0],r[0]+' '+r[1]);
         if(rtm)for(const m of r[2].matchAll(/TD-\d\d/g))pend.push([r[0],'t:'+m[0],'m']);
         tb.append(tr)}
       t.append(tb);const w=el('div','tw');w.append(t);put(w);continue}
@@ -157,14 +160,36 @@ function build(md,root,prd){
 }
 $('#pl').textContent=DOC.prdLabel;$('#tl').textContent=DOC.tddLabel;
 build(DOC.prd,L,true);build(DOC.tdd,R,false);
+// 확정한 규칙은 요구사항 행 안에, 결정은 요구사항 절 아래 '정한 것'에 넣고 "설계와 연결" 표로 선을 잇는다
+const added=[],made=[];
+function decided(){
+  const to={};for(const m of DOC.req.matchAll(/^\| (Q\d\d|R\d\d-\d\d) \| ((?:TD|DEC)-.*?) \|$/gm))to[m[1]]=m[2].match(/(?:TD|DEC)-\d\d/g);
+  const link=(a,ids)=>(ids||[]).forEach(b=>pend.push([a,'t:'+b,'d']));
+  const box2=(rid,title,label)=>{const s=reg(el('section','sec d2 cm'),rid+'·정한 것',label);s.style.setProperty('--c',color(rid));s.append(el('div','head',`<button class="fold" aria-label="접기/펼치기"></button><span class="ttl">${title}</span>`),el('div','body'));return s};
+  const table=(s,rows)=>{const w=el('div','tw'),t=el('table'),b=el('tbody');for(const [id,q,html,label,ids] of rows){const tr=reg(el('tr','',`<td>${q}</td><td>${html}</td>`),id,label);tr.style.setProperty('--c',color(id));b.append(tr);link(id,ids);made.push(id)}t.append(b);w.append(t);s.lastChild.append(w)};
+  for(const m of DOC.req.matchAll(/^\| (R\d\d-\d\d) \| (.*?) \| (.*?) \| (명세|테스트) \|$/gm)){
+    const [,id,src,rule,how]=m,h=`<div class="rule"><b>규칙</b> ${inline(rule)} <small>확인: ${how}</small></div>`;
+    if(nodes[id]){nodes[id].children[1].append(el('div','',h).firstChild);continue}
+    const tr=reg(el('tr','',`<td>${id}</td><td>${inline(src)}${h}</td>`),id,id+' '+rule);tr.style.setProperty('--c',color(id));
+    nodes[id.slice(0,3)].querySelector('tbody').append(tr);link(id,to[id]);added.push(id)}
+  for(const part of DOC.req.split(/^## (?=R\d\d )/m).slice(1)){const rid=part.slice(0,3),rows=[...part.matchAll(/^  - (.*) \(사용자 결정, (Q\d\d)\)$/gm)];
+    if(!rows.length||!nodes[rid])continue;const s=box2(rid,`정한 것 ${rows.length}개`,rid+' 정한 것');nodes[rid].lastChild.append(s);
+    table(s,rows.map(([,t,q])=>[rid+'·'+q,q,inline(t),q+' '+t,to[q]]))}
+  const as=[...DOC.arch.matchAll(/^\| (A\d\d) (.*?) \| (.*?) \| (.*?) \|$/gm)];
+  if(as.length){const s=box2('A',`구조에서 정한 것 ${as.length}개`,'구조에서 정한 것');s.classList.replace('d2','d1');L.append(s);table(s,as.map(([,q,n,d,why])=>[q,q,`<b>${inline(n)}</b><br>${inline(d)}`,q+' '+n,why.match(/TD-\d\d/g)]))}
+  // 설계서의 결정 표에는 OPEN/PROPOSED가 남아 있으므로 확정한 질문 번호를 덧붙인다
+  const by={};for(const q in to)if(q[0]=='Q')for(const d of to[q])if(/^DEC/.test(d))(by[d]=by[d]||[]).push(q);
+  for(const d in by)if(nodes['t:'+d])nodes['t:'+d].lastElementChild.append(el('span','done',`<b>${by[d].join(', ')}</b>에서 정함`));
+}
+if(DOC.req)decided();else{$('#kd').remove()}
 const missing=[];
 for(let [a,b,k] of pend){const x=nodes[a],y=typeof b=='string'?nodes[b]:b;if(x&&y)links.push({a:x,b:y,k});else missing.push([a,b])}
 // 추적표 연결 중 코멘트가 이미 있는 것은 중복 표시하지 않는다
 const pair=l=>l.a._id+'>'+tdOf(l.b),setOf=k=>new Set(links.filter(l=>l.k==k&&/^R/.test(l.a._id)).map(pair)),cs=setOf('c'),ms=setOf('m');
 for(const l of links)l.dup=l.k=='m'&&cs.has(pair(l));
-const reqs=Object.keys(nodes).filter(x=>/^R\d\d-\d\d$/.test(x)),cov=k=>reqs.filter(r=>links.some(l=>l.a==nodes[r]&&k.includes(l.k))).length;
+const reqs=Object.keys(nodes).filter(x=>/^R\d\d-\d\d$/.test(x)&&!added.includes(x)),cov=k=>reqs.filter(r=>links.some(l=>l.a==nodes[r]&&k.includes(l.k))).length;
 const only=(x,y)=>[...x].filter(z=>!y.has(z)).length;
-$('#stat').textContent=`상세 요구사항 ${reqs.length}개 중 ${cov('c')}개가 코멘트로 연결, 요구사항–설계 연결 ${cs.size}쌍, 추적표와 불일치 ${only(cs,ms)+only(ms,cs)}건`;
+$('#stat').textContent=`상세 요구사항 ${reqs.length}개 중 ${cov('c')}개가 코멘트로 연결, 요구사항–설계 연결 ${cs.size}쌍, 추적표와 불일치 ${only(cs,ms)+only(ms,cs)}건`+(DOC.req?`, 추가 규칙 ${added.length}개, 결정 ${new Set(made.map(x=>x.split('·').pop())).size}개`:'');
 window.__map={links,missing,nodes};
 
 // 접힌 절 안의 항목은 가장 바깥의 접힌 절 제목으로 올려 붙인다
@@ -172,13 +197,13 @@ const secs=[...document.querySelectorAll('.sec')];
 const seen=e=>{let r=e;for(let p=e.parentElement;p&&!p.classList.contains('pane');p=p.parentElement)if(p.classList.contains('closed'))r=p;return r};
 const box=e=>e.classList.contains('sec')?e.firstChild:e;
 let sel=null,hov=null,raf=0;
-const kinds=()=>['c','t','m'].filter(k=>$('#k-'+k).checked);
+const kinds=()=>['c','d','t','m'].filter(k=>$('#k-'+k)?.checked);
 const touch=(l,s)=>s.contains(l.a)||s.contains(l.b);
 const draw=()=>{raf=raf||requestAnimationFrame(()=>{raf=0;paint()})};
 
 function paint(){
   const f=svg.getBoundingClientRect(),W=f.width,H=f.height,on=kinds(),act=hov||sel;
-  const g=new Map(),rank={c:0,t:1,m:2};
+  const g=new Map(),rank={c:0,d:1,t:2,m:3};
   for(const l of links){
     if(l.dup&&!on.includes('m'))continue;const hot=act&&touch(l,act);
     if(!on.includes(l.k)&&!hot)continue;
@@ -205,7 +230,7 @@ function paint(){
     const x=lanes.length>1?m0+src.get(e.a).i*step:W/2,a=cap(e.y1),b=cap(e.y2),dy=b-a,q=Math.min(9,Math.abs(dy)/2,m0-6),s=Math.sign(dy),c=e.a._id?color(e.a._id):color('');
     const d=Math.abs(dy)<1?`M5 ${a}H${W-5}`:`M5 ${a}H${x-q}Q${x} ${a} ${x} ${a+s*q}V${b-s*q}Q${x} ${b} ${x+q} ${b}H${W-5}`;
     const op=act?(e.hot?1:.1):.85,w=e.hot?2.6:1.6;
-    lines+=`<path d="${d}" style="stroke:${c}" stroke-width="${w}" opacity="${op}"${e.k=='t'?' stroke-dasharray="7 5"':e.k=='m'?' stroke-dasharray="1 5"':''}/>`;
+    lines+=`<path d="${d}" style="stroke:${c}" stroke-width="${w}" opacity="${op}"${e.k=='d'?' stroke-dasharray="13 4 2 4"':e.k=='t'?' stroke-dasharray="7 5"':e.k=='m'?' stroke-dasharray="1 5"':''}/>`;
     const dot=(px,py,r)=>{const key=px+'|'+py.toFixed(1);if(vis(py)&&(e.hot||!dd.has(key))){dd.add(key);dots+=`<circle cx="${px}" cy="${py}" r="${r}" style="fill:${c}" opacity="${act&&!e.hot?.25:1}"/>`}};
     dot(5,a,4.5);dot(W-5,b,3);
   }
@@ -214,13 +239,13 @@ function paint(){
   if(act){for(const e of es)if(e.hot)for(const z of [e.a,e.b]){z.classList.add('hit');z.style.setProperty('--h',color(e.a._id))}
     const z=seen(act);z.classList.add('sel');z.style.setProperty('--h',L.contains(z)?color(z._id):'var(--g0)')}
 }
-const others=s=>{const m=new Map();for(const l of links){if(l.dup)continue;const o=s.contains(l.a)?l.b:s.contains(l.b)?l.a:0;if(!o)continue;const p=m.get(o);if(!p||'ctm'.indexOf(l.k)<'ctm'.indexOf(p))m.set(o,l.k)}return [...m].sort((x,y)=>'ctm'.indexOf(x[1])-'ctm'.indexOf(y[1]))};
+const others=s=>{const m=new Map();for(const l of links){if(l.dup)continue;const o=s.contains(l.a)?l.b:s.contains(l.b)?l.a:0;if(!o)continue;const p=m.get(o);if(!p||'cdtm'.indexOf(l.k)<'cdtm'.indexOf(p))m.set(o,l.k)}return [...m].sort((x,y)=>'cdtm'.indexOf(x[1])-'cdtm'.indexOf(y[1]))};
 function tell(){
   info.textContent='';
   if(!sel){info.append(el('span','','항목을 누르면 연결된 선만 남고, 여기에 상대 항목이 나옵니다. 절 왼쪽의 화살표로 접고 펼칩니다.'));return}
   const o=others(sel),b=el('b');b.textContent=sel._label.length>44?sel._label.slice(0,44)+'…':sel._label;
   const x=el('button');x.textContent='선택 해제';x.onclick=()=>pick(null);info.append(x,b,el('span','',o.length?`연결 ${o.length}`:'연결된 항목이 없습니다'));
-  for(const [n,k] of o){const t=el('button',k=='m'?'m':'');t.textContent=(n._label.length>30?n._label.slice(0,30)+'…':n._label)+(k=='t'?' (표)':k=='m'?' (추적표)':'');t.onclick=()=>go(n);info.append(t)}
+  for(const [n,k] of o){const t=el('button',k=='m'?'m':'');t.textContent=(n._label.length>30?n._label.slice(0,30)+'…':n._label)+(k=='d'?' (정한 것)':k=='t'?' (표)':k=='m'?' (추적표)':'');t.onclick=()=>go(n);info.append(t)}
   info.scrollLeft=0;
 }
 const pane=e=>L.contains(e)?L:R;
@@ -260,7 +285,7 @@ for(const p of [L,R]){
 }
 document.querySelectorAll('.head').forEach(h=>{h.tabIndex=0;h.addEventListener('keydown',e=>{if(e.target==h&&(e.key=='Enter'||e.key==' ')){e.preventDefault();h.click()}})});
 $('#levels').onclick=e=>{if(e.target.dataset.v)level(e.target.dataset.v)};
-for(const k of 'ctm')$('#k-'+k).onchange=draw;
+for(const i of document.querySelectorAll('.kinds input'))i.onchange=draw;
 addEventListener('keydown',e=>{if(e.key=='Escape')pick(null)});
 const ro=new ResizeObserver(draw);ro.observe(svg);document.querySelectorAll('.pane>section').forEach(s=>ro.observe(s));
 tell();level(1);
