@@ -121,7 +121,7 @@ Restore(s) ==
   /\ sub' = [sub EXCEPT ![s].st = "active"]
   /\ UNCHANGED <<day, sale, price, chg, picked, basis, invoices, onSale, withdrawn, applied, appliedAs>>
 
-\* 그날까지 적용할 변경이 남았거나 적용하지 못했으면 회차를 확정하지 않는다
+\* 그날까지 적용할 변경이 남았거나 적용하지 못했으면 회차를 확정하지 않는다 (Q16, Q32)
 Invoice(s) ==
   /\ sub[s].st = "active" /\ ~\E i \in invoices : i.s = s /\ i.day = day
   /\ Design = "invoicefirst" \/ ~(chg[s].st \in {"scheduled", "held"} /\ Due(s))
